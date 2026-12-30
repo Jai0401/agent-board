@@ -79,6 +79,7 @@ export interface BoardEventHandlers {
 export interface BoardTransport {
   listSessions(): Promise<SessionsResponse>;
   peekSession(id: string): Promise<PeekResponse>;
+  focusSession(id: string): Promise<FocusResult>;
   ackSession(id: string): Promise<Session>;
   removeSession(id: string): Promise<void>;
   clearDone(): Promise<string[]>;

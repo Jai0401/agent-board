@@ -50,6 +50,7 @@ export function App({ transport }: AppProps) {
   const [peekLoading, setPeekLoading] = useState(false);
   const [peekError, setPeekError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [focusNotice, setFocusNotice] = useState<string | null>(null);
   const prevStatesRef = useRef<Map<string, AttentionState>>(new Map());
   const notifPrefsRef = useRef<NotificationPrefs>(notifPrefs);
   notifPrefsRef.current = notifPrefs;
@@ -256,6 +257,19 @@ export function App({ transport }: AppProps) {
     }
   }
 
+  async function handleFocus(e: Event, id: string) {
+    e.stopPropagation();
+    setFocusNotice(null);
+    try {
+      const res = await transport.focusSession(id);
+      if (!res.focused) {
+        setFocusNotice(res.fallback_reason || 'Could not focus Harness — copy the Workspace path or Session ID.');
+      }
+    } catch (err) {
+      setFocusNotice(err instanceof Error ? err.message : 'Unable to focus Harness');
+    }
+  }
+
   async function handleAck(e: Event, id: string) {
     e.stopPropagation();
     try {
@@ -386,6 +400,14 @@ export function App({ transport }: AppProps) {
       )}
 
       {error && <div class="empty-column">{error}</div>}
+      {focusNotice && (
+        <div class="notice-bar" role="status">
+          <span>{focusNotice}</span>
+          <button type="button" class="icon-btn" aria-label="Dismiss notice" onClick={() => setFocusNotice(null)}>
+            ×
+          </button>
+        </div>
+      )}
 
       <main class="columns" aria-label="Attention State Columns">
         {COLUMNS.map(({ state, label }) => {
@@ -421,6 +443,15 @@ export function App({ transport }: AppProps) {
                         <div class="card-title-row">
                           <div class="card-title">{s.title}</div>
                           <div class="card-actions">
+                            <button
+                              type="button"
+                              class="icon-btn jump"
+                              title="Open in Harness"
+                              aria-label={`Open ${s.title} in Harness`}
+                              onClick={(e) => handleFocus(e, s.id)}
+                            >
+                              ↗
+                            </button>
                             {(s.state === 'needs_review' || s.state === 'needs_input') && (
                               <button
                                 type="button"
@@ -596,15 +627,24 @@ export function App({ transport }: AppProps) {
               >
                 Remove from Board
               </button>
-              {(selectedSession.state === 'needs_review' || selectedSession.state === 'needs_input') && (
+              <div class="card-actions">
                 <button
                   type="button"
-                  class="btn btn-primary"
-                  onClick={(e) => handleAck(e, selectedSession.id)}
+                  class="btn"
+                  onClick={(e) => handleFocus(e, selectedSession.id)}
                 >
-                  Acknowledge ✓
+                  Open in Harness ↗
                 </button>
-              )}
+                {(selectedSession.state === 'needs_review' || selectedSession.state === 'needs_input') && (
+                  <button
+                    type="button"
+                    class="btn btn-primary"
+                    onClick={(e) => handleAck(e, selectedSession.id)}
+                  >
+                    Acknowledge ✓
+                  </button>
+                )}
+              </div>
             </div>
           </aside>
         </div>

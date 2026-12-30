@@ -1,7 +1,7 @@
 import { render, screen, within, act, fireEvent, waitFor } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { BoardEventHandlers, BoardTransport, PeekResponse, Session } from './types';
+import type { BoardEventHandlers, BoardTransport, FocusResult, PeekResponse, Session } from './types';
 
 function makeSession(overrides: Partial<Session>): Session {
   const now = new Date().toISOString();
@@ -24,7 +24,11 @@ function makeSession(overrides: Partial<Session>): Session {
   };
 }
 
-function makeStubTransport(initial: Session[], peekMap: Record<string, PeekResponse> = {}) {
+function makeStubTransport(
+  initial: Session[],
+  peekMap: Record<string, PeekResponse> = {},
+  focusResult: FocusResult = { focused: true, target_app: 'Antigravity' },
+) {
   let handlers: BoardEventHandlers | null = null;
   const peekSession = vi.fn(async (id: string) => {
     if (peekMap[id]) return peekMap[id];
@@ -35,6 +39,7 @@ function makeStubTransport(initial: Session[], peekMap: Record<string, PeekRespo
       transcript: { available: false, note: 'No transcript found.' },
     };
   });
+  const focusSession = vi.fn(async (_id: string) => focusResult);
   const ackSession = vi.fn(async (id: string) => {
     const found = initial.find((s) => s.id === id) ?? makeSession({ id });
     return { ...found, state: 'done' as const, acknowledged_at: new Date().toISOString() };
@@ -47,6 +52,7 @@ function makeStubTransport(initial: Session[], peekMap: Record<string, PeekRespo
       return { sessions: initial };
     },
     peekSession,
+    focusSession,
     ackSession,
     removeSession,
     clearDone,
@@ -60,6 +66,7 @@ function makeStubTransport(initial: Session[], peekMap: Record<string, PeekRespo
   return {
     transport,
     peekSession,
+    focusSession,
     ackSession,
     removeSession,
     clearDone,
@@ -279,5 +286,24 @@ describe('Board UI — Ticket 01 & 02', () => {
       expect(stub.removeSession).toHaveBeenCalledWith('antigravity:peek-1');
       expect(screen.queryByRole('dialog', { name: 'Session Peek' })).toBeNull();
     });
+  });
+
+  it('triggers Jump-to-Harness from card and shows fallback feedback when unavailable', async () => {
+    const cc = makeSession({ id: 'claude:jump-1', harness: 'claude', title: 'Jump target' });
+    const stub = makeStubTransport([cc], {}, {
+      focused: false,
+      fallback_reason: 'No originating terminal recorded — copy the Workspace path or Session ID.',
+    });
+
+    render(<App transport={stub.transport} />);
+    const jumpBtn = await screen.findByRole('button', { name: 'Open Jump target in Harness' });
+    fireEvent.click(jumpBtn);
+
+    await waitFor(() => {
+      expect(stub.focusSession).toHaveBeenCalledWith('claude:jump-1');
+      expect(screen.getByRole('status').textContent).toContain('copy the Workspace path or Session ID');
+    });
+    // Clicking jump must not open peek drawer
+    expect(screen.queryByRole('dialog', { name: 'Session Peek' })).toBeNull();
   });
 });

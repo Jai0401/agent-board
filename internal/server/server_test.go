@@ -574,3 +574,63 @@ func TestTicket06_PeekLazyTranscriptsAndMissingFallback(t *testing.T) {
 	}
 }
 
+type spyFocuser struct {
+	calls  []board.FocusTarget
+	result board.FocusResult
+}
+
+func (f *spyFocuser) Focus(_ context.Context, target board.FocusTarget) board.FocusResult {
+	f.calls = append(f.calls, target)
+	return f.result
+}
+
+func TestTicket07_FocusDelegatesToWindowFocuserAndReturnsFallback(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "board.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	spy := &spyFocuser{result: board.FocusResult{Focused: true, TargetApp: "iTerm"}}
+	srv := server.New(server.Config{Store: st, Focuser: spy})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "foc-1",
+		Workspace:         "/repo/app",
+		ParentApp:         "iTerm",
+	})
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/claude:foc-1/focus", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST focus: %v", err)
+	}
+	var res board.FocusResult
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	resp.Body.Close()
+
+	if !res.Focused || res.TargetApp != "iTerm" {
+		t.Fatalf("expected focused iTerm, got %+v", res)
+	}
+	if len(spy.calls) != 1 || spy.calls[0].ParentApp != "iTerm" || spy.calls[0].Workspace != "/repo/app" {
+		t.Fatalf("unexpected focus target: %+v", spy.calls)
+	}
+
+	spy.result = board.FocusResult{Focused: false, FallbackReason: "No originating terminal recorded"}
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/claude:foc-1/focus", nil)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("POST focus fallback: %v", err)
+	}
+	var res2 board.FocusResult
+	_ = json.NewDecoder(resp2.Body).Decode(&res2)
+	resp2.Body.Close()
+	if res2.Focused || !strings.Contains(res2.FallbackReason, "terminal") {
+		t.Fatalf("expected fallback response, got %+v", res2)
+	}
+}
+

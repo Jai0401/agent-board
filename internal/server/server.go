@@ -11,6 +11,7 @@ import (
 
 	"github.com/jaimingodhani/agent-board/internal/adapter"
 	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/jaimingodhani/agent-board/internal/focus"
 	"github.com/jaimingodhani/agent-board/internal/store"
 	"github.com/jaimingodhani/agent-board/internal/ui"
 )
@@ -65,16 +66,18 @@ func (b *broker) publish(name string, payload any) {
 
 // Config configures the HTTP/SSE Board server.
 type Config struct {
-	Store *store.SQLiteStore
-	Clock board.Clock
+	Store   *store.SQLiteStore
+	Clock   board.Clock
+	Focuser board.WindowFocuser
 }
 
 // Server serves the loopback HTTP/SSE API and embedded static UI.
 type Server struct {
-	store  *store.SQLiteStore
-	clock  board.Clock
-	broker *broker
-	mux    *http.ServeMux
+	store   *store.SQLiteStore
+	clock   board.Clock
+	focuser board.WindowFocuser
+	broker  *broker
+	mux     *http.ServeMux
 }
 
 // New constructs a Server with the given dependencies.
@@ -83,11 +86,16 @@ func New(cfg Config) *Server {
 	if clk == nil {
 		clk = board.RealClock{}
 	}
+	focuser := cfg.Focuser
+	if focuser == nil {
+		focuser = focus.New()
+	}
 	s := &Server{
-		store:  cfg.Store,
-		clock:  clk,
-		broker: newBroker(),
-		mux:    http.NewServeMux(),
+		store:   cfg.Store,
+		clock:   clk,
+		focuser: focuser,
+		broker:  newBroker(),
+		mux:     http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -98,6 +106,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions/clear-done", s.handleClearDone)
 	s.mux.HandleFunc("GET /api/sessions/{id}/peek", s.handlePeek)
+	s.mux.HandleFunc("POST /api/sessions/{id}/focus", s.handleFocus)
 	s.mux.HandleFunc("POST /api/sessions/{id}/ack", s.handleAck)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -299,6 +308,26 @@ func (s *Server) handlePeek(w http.ResponseWriter, r *http.Request) {
 		Subagents:  subagents,
 		Transcript: transcript,
 	})
+}
+
+func (s *Server) handleFocus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, err := s.store.GetSession(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	res := s.focuser.Focus(r.Context(), board.FocusTarget{
+		Harness:           sess.Harness,
+		ParentApp:         sess.ParentApp,
+		ExternalSessionID: sess.ExternalSessionID,
+		Workspace:         sess.Workspace,
+	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {

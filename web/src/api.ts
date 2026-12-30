@@ -1,4 +1,4 @@
-import type { BoardEventHandlers, BoardTransport, PeekResponse, Session, SessionsResponse } from './types';
+import type { BoardEventHandlers, BoardTransport, FocusResult, PeekResponse, Session, SessionsResponse } from './types';
 
 export function createHttpTransport(baseUrl = ''): BoardTransport {
   return {
@@ -14,6 +14,16 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
       const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}/peek`);
       if (!res.ok) {
         throw new Error(`Failed to load peek details: ${res.status}`);
+      }
+      return res.json();
+    },
+
+    async focusSession(id: string): Promise<FocusResult> {
+      const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}/focus`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to focus harness: ${res.status}`);
       }
       return res.json();
     },
