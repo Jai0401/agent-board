@@ -100,8 +100,69 @@ func (AntigravityAdapter) TranslateHook(raw []byte, _ HookEnv) ([]board.Signal, 
 	}
 }
 
-func (AntigravityAdapter) ReadPeek(_ string) (board.PeekTranscript, error) {
-	return board.PeekTranscript{Available: false, Note: "Peek reader not yet enabled"}, nil
+func cleanAntigravityUserInput(raw string) string {
+	s := raw
+	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
+		s = s[start+len("<USER_REQUEST>"):]
+		if end := strings.Index(s, "</USER_REQUEST>"); end >= 0 {
+			s = s[:end]
+		}
+	} else if meta := strings.Index(s, "<ADDITIONAL_METADATA>"); meta >= 0 {
+		s = s[:meta]
+	}
+	return strings.TrimSpace(s)
+}
+
+type antigravityTranscriptLine struct {
+	Type    string `json:"type"`
+	Content string `json:"content"`
+}
+
+func (AntigravityAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
+	headLines, tailLines, ok, note := readBoundedJSONL(transcriptPath, peekHeadBytes, peekTailBytes)
+	if !ok {
+		return board.PeekTranscript{Available: false, Note: note}, nil
+	}
+
+	var initialPrompt string
+	for _, line := range headLines {
+		var entry antigravityTranscriptLine
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry.Type == "USER_INPUT" && strings.TrimSpace(entry.Content) != "" {
+			initialPrompt = clipSnippet(cleanAntigravityUserInput(entry.Content))
+			if initialPrompt != "" {
+				break
+			}
+		}
+	}
+
+	var lastAssistant string
+	for i := len(tailLines) - 1; i >= 0; i-- {
+		var entry antigravityTranscriptLine
+		if err := json.Unmarshal([]byte(tailLines[i]), &entry); err != nil {
+			continue
+		}
+		if entry.Type == "PLANNER_RESPONSE" && strings.TrimSpace(entry.Content) != "" {
+			lastAssistant = clipSnippet(entry.Content)
+			if lastAssistant != "" {
+				break
+			}
+		}
+	}
+
+	if initialPrompt == "" && lastAssistant == "" {
+		return board.PeekTranscript{
+			Available: false,
+			Note:      "No readable prompt or response found in transcript.",
+		}, nil
+	}
+	return board.PeekTranscript{
+		Available:            true,
+		InitialPrompt:        initialPrompt,
+		LastAssistantMessage: lastAssistant,
+	}, nil
 }
 
 func (AntigravityAdapter) DiscoverRecent(_ string, _ time.Time) ([]board.DiscoveredSession, error) {

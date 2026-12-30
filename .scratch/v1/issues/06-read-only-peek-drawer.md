@@ -4,10 +4,10 @@
 
 **Blocked by:** 04: Antigravity Adapter & Fail-Open Hook Emitter (`hook antigravity`), 05: Claude Code Adapter (`hook claude`)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Clicking a Card opens the read-only Peek Drawer (without acknowledging or changing the Session's Attention State) and loads `GET /api/sessions/{id}/peek`.
-- [ ] Antigravity and Claude Code Adapters lazily parse their respective JSONL transcript formats on disk to return the initial user prompt and latest assistant response snippet, bounded safely for large files.
-- [ ] Full transcript text is never stored in SQLite; if the transcript file is missing, empty, or malformed, `GET /api/sessions/{id}/peek` returns available Session metadata and a graceful fallback notice instead of an error.
-- [ ] The Peek Drawer displays Session metadata, active tool, Subagents, Workspace path, one-click Copy buttons for Session ID and Workspace path, and "Remove from Board".
-- [ ] Daemon HTTP+SSE tests (using realistic temporary Antigravity and Claude Code transcript fixtures) and Embedded Board UI tests verify lazy loading, missing-file resilience, copy actions, and removal.
+- [x] Clicking a Card opens the read-only Peek Drawer (without acknowledging or changing the Session's Attention State) and loads `GET /api/sessions/{id}/peek`.
+- [x] Antigravity and Claude Code Adapters lazily parse their respective JSONL transcript formats on disk to return the initial user prompt and latest assistant response snippet, bounded safely for large files.
+- [x] Full transcript text is never stored in SQLite; if the transcript file is missing, empty, or malformed, `GET /api/sessions/{id}/peek` returns available Session metadata and a graceful fallback notice instead of an error.
+- [x] The Peek Drawer displays Session metadata, active tool, Subagents, Workspace path, one-click Copy buttons for Session ID and Workspace path, and "Remove from Board".
+- [x] Daemon HTTP+SSE tests (using realistic temporary Antigravity and Claude Code transcript fixtures) and Embedded Board UI tests verify lazy loading, missing-file resilience, copy actions, and removal.

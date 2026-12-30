@@ -1,7 +1,7 @@
 import { render, screen, within, act, fireEvent, waitFor } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { BoardEventHandlers, BoardTransport, Session } from './types';
+import type { BoardEventHandlers, BoardTransport, PeekResponse, Session } from './types';
 
 function makeSession(overrides: Partial<Session>): Session {
   const now = new Date().toISOString();
@@ -24,8 +24,17 @@ function makeSession(overrides: Partial<Session>): Session {
   };
 }
 
-function makeStubTransport(initial: Session[]) {
+function makeStubTransport(initial: Session[], peekMap: Record<string, PeekResponse> = {}) {
   let handlers: BoardEventHandlers | null = null;
+  const peekSession = vi.fn(async (id: string) => {
+    if (peekMap[id]) return peekMap[id];
+    const found = initial.find((s) => s.id === id) ?? makeSession({ id });
+    return {
+      session: found,
+      subagents: [],
+      transcript: { available: false, note: 'No transcript found.' },
+    };
+  });
   const ackSession = vi.fn(async (id: string) => {
     const found = initial.find((s) => s.id === id) ?? makeSession({ id });
     return { ...found, state: 'done' as const, acknowledged_at: new Date().toISOString() };
@@ -37,6 +46,7 @@ function makeStubTransport(initial: Session[]) {
     async listSessions() {
       return { sessions: initial };
     },
+    peekSession,
     ackSession,
     removeSession,
     clearDone,
@@ -49,6 +59,7 @@ function makeStubTransport(initial: Session[]) {
   };
   return {
     transport,
+    peekSession,
     ackSession,
     removeSession,
     clearDone,
@@ -209,5 +220,64 @@ describe('Board UI — Ticket 01 & 02', () => {
     });
 
     vi.unstubAllGlobals();
+  });
+
+  it('opens read-only peek drawer without acknowledging, copies fields, and removes from board', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const review = makeSession({
+      id: 'antigravity:peek-1',
+      external_session_id: 'peek-1',
+      workspace: '/Users/dev/project-x',
+      workspace_name: 'project-x',
+      title: 'Add caching',
+      state: 'needs_review',
+    });
+    const stub = makeStubTransport([review], {
+      'antigravity:peek-1': {
+        session: review,
+        subagents: [
+          {
+            session_id: review.id,
+            subagent_id: 'sub-1',
+            role: 'research',
+            status: 'finished',
+            started_at: new Date().toISOString(),
+          },
+        ],
+        transcript: {
+          available: true,
+          initial_prompt: 'Please add Redis caching',
+          last_assistant_message: 'Implemented cache wrapper with tests.',
+        },
+      },
+    });
+
+    render(<App transport={stub.transport} />);
+    const cardTitle = await screen.findByText('Add caching');
+    fireEvent.click(cardTitle);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Session Peek' });
+    expect(stub.peekSession).toHaveBeenCalledWith('antigravity:peek-1');
+    expect(stub.ackSession).not.toHaveBeenCalled();
+    expect(await within(dialog).findByText('Please add Redis caching')).toBeTruthy();
+    expect(within(dialog).getByText('Implemented cache wrapper with tests.')).toBeTruthy();
+    expect(within(dialog).getByText('research')).toBeTruthy();
+
+    const copyButtons = within(dialog).getAllByRole('button', { name: 'Copy' });
+    fireEvent.click(copyButtons[0]);
+    expect(writeText).toHaveBeenCalledWith('/Users/dev/project-x');
+    fireEvent.click(copyButtons[1]);
+    expect(writeText).toHaveBeenCalledWith('peek-1');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Board' }));
+    await waitFor(() => {
+      expect(stub.removeSession).toHaveBeenCalledWith('antigravity:peek-1');
+      expect(screen.queryByRole('dialog', { name: 'Session Peek' })).toBeNull();
+    });
   });
 });

@@ -1,4 +1,4 @@
-import type { BoardEventHandlers, BoardTransport, Session, SessionsResponse } from './types';
+import type { BoardEventHandlers, BoardTransport, PeekResponse, Session, SessionsResponse } from './types';
 
 export function createHttpTransport(baseUrl = ''): BoardTransport {
   return {
@@ -6,6 +6,14 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
       const res = await fetch(`${baseUrl}/api/sessions`);
       if (!res.ok) {
         throw new Error(`Failed to fetch sessions: ${res.status}`);
+      }
+      return res.json();
+    },
+
+    async peekSession(id: string): Promise<PeekResponse> {
+      const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}/peek`);
+      if (!res.ok) {
+        throw new Error(`Failed to load peek details: ${res.status}`);
       }
       return res.json();
     },

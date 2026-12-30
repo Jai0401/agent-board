@@ -139,8 +139,98 @@ func (ClaudeAdapter) TranslateHook(raw []byte, env HookEnv) ([]board.Signal, err
 	}
 }
 
-func (ClaudeAdapter) ReadPeek(_ string) (board.PeekTranscript, error) {
-	return board.PeekTranscript{Available: false, Note: "Peek reader not yet enabled"}, nil
+type claudeTranscriptLine struct {
+	Type        string `json:"type"`
+	IsSidechain bool   `json:"isSidechain"`
+	CWD         string `json:"cwd"`
+	SessionID   string `json:"sessionId"`
+	Message     struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+func extractClaudeText(raw json.RawMessage, skipToolResults bool) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &blocks); err != nil {
+			return ""
+		}
+		var parts []string
+		for _, b := range blocks {
+			if skipToolResults && b.Type == "tool_result" {
+				continue
+			}
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, strings.TrimSpace(b.Text))
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+func (ClaudeAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
+	headLines, tailLines, ok, note := readBoundedJSONL(transcriptPath, peekHeadBytes, peekTailBytes)
+	if !ok {
+		return board.PeekTranscript{Available: false, Note: note}, nil
+	}
+
+	var initialPrompt string
+	for _, line := range headLines {
+		var entry claudeTranscriptLine
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.IsSidechain {
+			continue
+		}
+		if entry.Type == "user" {
+			text := extractClaudeText(entry.Message.Content, true)
+			if text != "" {
+				initialPrompt = clipSnippet(text)
+				break
+			}
+		}
+	}
+
+	var lastAssistant string
+	for i := len(tailLines) - 1; i >= 0; i-- {
+		var entry claudeTranscriptLine
+		if err := json.Unmarshal([]byte(tailLines[i]), &entry); err != nil || entry.IsSidechain {
+			continue
+		}
+		if entry.Type == "assistant" {
+			text := extractClaudeText(entry.Message.Content, false)
+			if text != "" {
+				lastAssistant = clipSnippet(text)
+				break
+			}
+		}
+	}
+
+	if initialPrompt == "" && lastAssistant == "" {
+		return board.PeekTranscript{
+			Available: false,
+			Note:      "No readable prompt or response found in transcript.",
+		}, nil
+	}
+	return board.PeekTranscript{
+		Available:            true,
+		InitialPrompt:        initialPrompt,
+		LastAssistantMessage: lastAssistant,
+	}, nil
 }
 
 func (ClaudeAdapter) DiscoverRecent(_ string, _ time.Time) ([]board.DiscoveredSession, error) {

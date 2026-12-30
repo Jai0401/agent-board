@@ -6,7 +6,7 @@ import {
   saveNotificationPrefs,
   type NotificationPrefs,
 } from './alerts';
-import type { AttentionState, BoardTransport, Session } from './types';
+import type { AttentionState, BoardTransport, PeekResponse, Session } from './types';
 
 const COLUMNS: { state: AttentionState; label: string }[] = [
   { state: 'needs_input', label: 'Needs Input' },
@@ -27,6 +27,13 @@ export function formatElapsed(iso: string | undefined, nowMs: number): string {
   return `${hr}h ${min % 60}m`;
 }
 
+const STATE_LABELS: Record<AttentionState, string> = {
+  needs_input: 'Needs Input',
+  working: 'Working',
+  needs_review: 'Needs Review',
+  done: 'Done',
+};
+
 export interface AppProps {
   transport: BoardTransport;
 }
@@ -38,6 +45,11 @@ export function App({ transport }: AppProps) {
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [peek, setPeek] = useState<PeekResponse | null>(null);
+  const [peekLoading, setPeekLoading] = useState(false);
+  const [peekError, setPeekError] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const prevStatesRef = useRef<Map<string, AttentionState>>(new Map());
   const notifPrefsRef = useRef<NotificationPrefs>(notifPrefs);
   notifPrefsRef.current = notifPrefs;
@@ -197,6 +209,53 @@ export function App({ transport }: AppProps) {
     saveNotificationPrefs(next);
   }
 
+  useEffect(() => {
+    if (!selectedId) {
+      setPeek(null);
+      setPeekError(null);
+      setPeekLoading(false);
+      return;
+    }
+    let active = true;
+    setPeekLoading(true);
+    setPeekError(null);
+    transport
+      .peekSession(selectedId)
+      .then((res) => {
+        if (active) setPeek(res);
+      })
+      .catch((err) => {
+        if (active) setPeekError(err instanceof Error ? err.message : 'Unable to load peek details');
+      })
+      .finally(() => {
+        if (active) setPeekLoading(false);
+      });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [selectedId, transport]);
+
+  const selectedSession = useMemo(
+    () => (selectedId ? sessions.find((s) => s.id === selectedId) ?? peek?.session ?? null : null),
+    [selectedId, sessions, peek],
+  );
+
+  async function copyText(field: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1500);
+    } catch {
+      setCopiedField(null);
+    }
+  }
+
   async function handleAck(e: Event, id: string) {
     e.stopPropagation();
     try {
@@ -212,6 +271,7 @@ export function App({ transport }: AppProps) {
     try {
       await transport.removeSession(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
+      setSelectedId((prev) => (prev === id ? null : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to remove session');
     }
@@ -351,7 +411,13 @@ export function App({ transport }: AppProps) {
                       ? `${s.active_tool} · ${formatElapsed(s.tool_started_at ?? s.state_changed_at, nowMs)}`
                       : s.preview || 'Waiting for activity';
                     return (
-                      <article class="card" data-state={s.state} data-session-id={s.id} key={s.id}>
+                      <article
+                        class="card"
+                        data-state={s.state}
+                        data-session-id={s.id}
+                        key={s.id}
+                        onClick={() => setSelectedId(s.id)}
+                      >
                         <div class="card-title-row">
                           <div class="card-title">{s.title}</div>
                           <div class="card-actions">
@@ -404,6 +470,145 @@ export function App({ transport }: AppProps) {
           );
         })}
       </main>
+
+      {selectedSession && (
+        <div
+          class="drawer-backdrop"
+          data-testid="peek-backdrop"
+          onClick={() => setSelectedId(null)}
+        >
+          <aside
+            class="drawer"
+            role="dialog"
+            aria-label="Session Peek"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="drawer-header">
+              <div>
+                <h2 class="drawer-title">{selectedSession.title}</h2>
+                <div class="card-meta-row">
+                  <span class="badge badge-harness">{selectedSession.harness}</span>
+                  <span class="badge badge-workspace">{STATE_LABELS[selectedSession.state]}</span>
+                  {selectedSession.stale && <span class="badge badge-stale">stale</span>}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="Close Peek"
+                onClick={() => setSelectedId(null)}
+              >
+                ×
+              </button>
+            </div>
+
+            <div class="drawer-body">
+              {selectedSession.active_tool && selectedSession.state === 'working' && (
+                <div class="drawer-section">
+                  <span class="drawer-label">Active Tool</span>
+                  <div class="mono-row">
+                    <span>{selectedSession.active_tool}</span>
+                    <span>
+                      {formatElapsed(selectedSession.tool_started_at ?? selectedSession.state_changed_at, nowMs)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div class="drawer-section">
+                <span class="drawer-label">Workspace</span>
+                <div class="mono-row">
+                  <span class="mono-value">{selectedSession.workspace || 'Unknown'}</span>
+                  {selectedSession.workspace && (
+                    <button
+                      type="button"
+                      class="btn"
+                      onClick={() => copyText('workspace', selectedSession.workspace)}
+                    >
+                      {copiedField === 'workspace' ? 'Copied!' : 'Copy'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div class="drawer-section">
+                <span class="drawer-label">Session ID</span>
+                <div class="mono-row">
+                  <span class="mono-value">{selectedSession.external_session_id}</span>
+                  <button
+                    type="button"
+                    class="btn"
+                    onClick={() => copyText('session_id', selectedSession.external_session_id)}
+                  >
+                    {copiedField === 'session_id' ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+
+              <div class="drawer-section">
+                <span class="drawer-label">Transcript Context</span>
+                {peekLoading ? (
+                  <div class="drawer-text muted">Reading transcript…</div>
+                ) : peekError ? (
+                  <div class="drawer-text muted">{peekError}</div>
+                ) : peek && peek.transcript.available ? (
+                  <>
+                    {peek.transcript.initial_prompt && (
+                      <div class="drawer-section">
+                        <span class="drawer-label">Initial Prompt</span>
+                        <div class="drawer-text">{peek.transcript.initial_prompt}</div>
+                      </div>
+                    )}
+                    {peek.transcript.last_assistant_message && (
+                      <div class="drawer-section">
+                        <span class="drawer-label">Last Assistant Response</span>
+                        <div class="drawer-text">{peek.transcript.last_assistant_message}</div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div class="drawer-text muted">
+                    {peek?.transcript.note || 'Transcript preview unavailable.'}
+                  </div>
+                )}
+              </div>
+
+              {peek && peek.subagents.length > 0 && (
+                <div class="drawer-section">
+                  <span class="drawer-label">Subagents ({peek.subagents.length})</span>
+                  <div class="subagent-list">
+                    {peek.subagents.map((sa) => (
+                      <div class="subagent-row" key={sa.subagent_id}>
+                        <span>{sa.role || sa.subagent_id}</span>
+                        <span>{sa.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div class="drawer-footer">
+              <button
+                type="button"
+                class="btn btn-danger"
+                onClick={(e) => handleRemove(e, selectedSession.id)}
+              >
+                Remove from Board
+              </button>
+              {(selectedSession.state === 'needs_review' || selectedSession.state === 'needs_input') && (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  onClick={(e) => handleAck(e, selectedSession.id)}
+                >
+                  Acknowledge ✓
+                </button>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

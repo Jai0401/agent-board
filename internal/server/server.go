@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jaimingodhani/agent-board/internal/adapter"
 	"github.com/jaimingodhani/agent-board/internal/board"
 	"github.com/jaimingodhani/agent-board/internal/store"
 	"github.com/jaimingodhani/agent-board/internal/ui"
@@ -96,6 +97,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/signals", s.handleSignal)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/sessions/clear-done", s.handleClearDone)
+	s.mux.HandleFunc("GET /api/sessions/{id}/peek", s.handlePeek)
 	s.mux.HandleFunc("POST /api/sessions/{id}/ack", s.handleAck)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -263,6 +265,40 @@ func sortedKeys(m map[string]struct{}) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func (s *Server) handlePeek(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, err := s.store.GetSession(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	subagents, err := s.store.ListSubagents(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	var transcript board.PeekTranscript
+	if ad, err := adapter.Lookup(string(sess.Harness)); err == nil {
+		t, readErr := ad.ReadPeek(sess.TranscriptPath)
+		if readErr != nil {
+			transcript = board.PeekTranscript{Available: false, Note: "Unable to read transcript."}
+		} else {
+			transcript = t
+		}
+	} else {
+		transcript = board.PeekTranscript{Available: false, Note: "Transcript preview is unavailable for this Harness."}
+	}
+	writeJSON(w, http.StatusOK, board.PeekResponse{
+		Session:    *sess,
+		Subagents:  subagents,
+		Transcript: transcript,
+	})
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {

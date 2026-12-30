@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -479,6 +480,97 @@ func TestTicket03_ListSessionsReturnsDistinctWorkspacesAndHarnesses(t *testing.T
 	}
 	if len(payload.Harnesses) != 2 || payload.Harnesses[0] != "antigravity" || payload.Harnesses[1] != "claude" {
 		t.Fatalf("expected sorted harnesses [antigravity claude], got %v", payload.Harnesses)
+	}
+}
+
+func TestTicket06_PeekLazyTranscriptsAndMissingFallback(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	srv, _, _ := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	dir := t.TempDir()
+
+	// Antigravity transcript fixture
+	agPath := filepath.Join(dir, "ag-transcript.jsonl")
+	agContent := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"<USER_REQUEST>\nBuild agent board\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"}`,
+		`{"type":"PLANNER_RESPONSE","content":"Drafting spec now."}`,
+		`{"type":"PLANNER_RESPONSE","content":""}`,
+		`{"type":"PLANNER_RESPONSE","content":"All 9 tickets are ready."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agPath, []byte(agContent), 0o600); err != nil {
+		t.Fatalf("write ag fixture: %v", err)
+	}
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "p-ag",
+		Workspace:         "/repo/board",
+		TranscriptPath:    agPath,
+	})
+	resp, err := http.Get(ts.URL + "/api/sessions/antigravity:p-ag/peek")
+	if err != nil {
+		t.Fatalf("GET ag peek: %v", err)
+	}
+	var agPeek board.PeekResponse
+	_ = json.NewDecoder(resp.Body).Decode(&agPeek)
+	resp.Body.Close()
+	if !agPeek.Transcript.Available || agPeek.Transcript.InitialPrompt != "Build agent board" || agPeek.Transcript.LastAssistantMessage != "All 9 tickets are ready." {
+		t.Fatalf("unexpected ag peek: %+v", agPeek.Transcript)
+	}
+
+	// Claude Code transcript fixture (ignores isSidechain and tool_result user entries)
+	ccPath := filepath.Join(dir, "cc-transcript.jsonl")
+	ccContent := strings.Join([]string{
+		`{"type":"user","isSidechain":true,"message":{"role":"user","content":"sidechain prompt"}}`,
+		`{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
+		`{"type":"user","isSidechain":false,"message":{"role":"user","content":"Fix database index"}}`,
+		`{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Added composite index."}]}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"sidechain reply"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(ccPath, []byte(ccContent), 0o600); err != nil {
+		t.Fatalf("write cc fixture: %v", err)
+	}
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "p-cc",
+		Workspace:         "/repo/api",
+		TranscriptPath:    ccPath,
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSubagentStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "p-cc",
+		SubagentID:        "sub-9",
+		SubagentRole:      "research",
+	})
+	resp, err = http.Get(ts.URL + "/api/sessions/claude:p-cc/peek")
+	if err != nil {
+		t.Fatalf("GET cc peek: %v", err)
+	}
+	var ccPeek board.PeekResponse
+	_ = json.NewDecoder(resp.Body).Decode(&ccPeek)
+	resp.Body.Close()
+	if !ccPeek.Transcript.Available || ccPeek.Transcript.InitialPrompt != "Fix database index" || ccPeek.Transcript.LastAssistantMessage != "Added composite index." {
+		t.Fatalf("unexpected cc peek: %+v", ccPeek.Transcript)
+	}
+	if len(ccPeek.Subagents) != 1 || ccPeek.Subagents[0].SubagentID != "sub-9" {
+		t.Fatalf("expected subagent sub-9 in peek, got %+v", ccPeek.Subagents)
+	}
+
+	// Missing transcript degrades gracefully (200 with available=false)
+	_ = os.Remove(agPath)
+	resp, err = http.Get(ts.URL + "/api/sessions/antigravity:p-ag/peek")
+	if err != nil {
+		t.Fatalf("GET missing peek: %v", err)
+	}
+	var missing board.PeekResponse
+	_ = json.NewDecoder(resp.Body).Decode(&missing)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || missing.Transcript.Available || missing.Transcript.Note == "" {
+		t.Fatalf("expected graceful missing fallback, got status=%d %+v", resp.StatusCode, missing.Transcript)
 	}
 }
 
