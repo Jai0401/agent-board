@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jaimingodhani/agent-board/internal/adapter"
 	"github.com/jaimingodhani/agent-board/internal/board"
 	"github.com/jaimingodhani/agent-board/internal/cli"
 	"github.com/jaimingodhani/agent-board/internal/server"
@@ -148,5 +149,63 @@ func TestTicket04_HookFailOpenOfflineAndSlow(t *testing.T) {
 	}
 	if elapsed > 180*time.Millisecond {
 		t.Fatalf("slow hook took too long: %v", elapsed)
+	}
+}
+
+func TestTicket05_ClaudeHookTranslationsAndParentApp(t *testing.T) {
+	ts := startBoardServer(t)
+	port := serverPort(t, ts.URL)
+
+	run := func(payload string) {
+		var out bytes.Buffer
+		code := cli.RunHook(cli.HookOptions{
+			Harness: "claude",
+			Port:    port,
+			Stdin:   strings.NewReader(payload),
+			Stdout:  &out,
+			Env:     adapter.HookEnv{TermProgram: "iTerm.app"},
+		})
+		if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+			t.Fatalf("expected code=0 stdout={}, got code=%d stdout=%q", code, out.String())
+		}
+	}
+
+	run(`{"hook_event_name":"SessionStart","session_id":"cc-1","cwd":"/repo/api"}`)
+	run(`{"hook_event_name":"UserPromptSubmit","session_id":"cc-1","cwd":"/repo/api","prompt":"Add rate limiting"}`)
+	got := listSessions(t, ts.URL)
+	if len(got) != 1 || got[0].Harness != board.HarnessClaude || got[0].ParentApp != "iTerm" || got[0].Title != "Add rate limiting" {
+		t.Fatalf("unexpected claude session: %+v", got)
+	}
+
+	run(`{"hook_event_name":"PreToolUse","session_id":"cc-1","tool_name":"Bash"}`)
+	if got := listSessions(t, ts.URL); got[0].ActiveTool != "Bash" || got[0].State != board.StateWorking {
+		t.Fatalf("expected working+Bash, got %+v", got[0])
+	}
+
+	run(`{"hook_event_name":"Notification","session_id":"cc-1","notification_type":"permission_prompt","message":"Allow Bash?"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsInput || got[0].Preview != "Allow Bash?" {
+		t.Fatalf("expected needs_input from permission_prompt, got %+v", got[0])
+	}
+
+	run(`{"hook_event_name":"SubagentStart","session_id":"cc-1","agent_id":"a-1","agent_type":"Explore"}`)
+	run(`{"hook_event_name":"SubagentStop","session_id":"cc-1","agent_id":"a-1","agent_type":"Explore"}`)
+	if got := listSessions(t, ts.URL); len(got) != 1 || got[0].TotalSubagents != 1 || got[0].ActiveSubagents != 0 {
+		t.Fatalf("expected 1 finished subagent rolled up on parent, got %+v", got)
+	}
+
+	// Stop -> Needs Review, then SessionEnd preserves Needs Review
+	run(`{"hook_event_name":"Stop","session_id":"cc-1"}`)
+	run(`{"hook_event_name":"SessionEnd","session_id":"cc-1"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsReview {
+		t.Fatalf("expected SessionEnd to preserve needs_review, got %+v", got[0])
+	}
+
+	// SessionEnd on a Working session closes it to Done
+	run(`{"hook_event_name":"SessionStart","session_id":"cc-2","cwd":"/repo/web"}`)
+	run(`{"hook_event_name":"SessionEnd","session_id":"cc-2"}`)
+	for _, s := range listSessions(t, ts.URL) {
+		if s.ID == "claude:cc-2" && s.State != board.StateDone {
+			t.Fatalf("expected working session closed to done on SessionEnd, got %+v", s)
+		}
 	}
 }

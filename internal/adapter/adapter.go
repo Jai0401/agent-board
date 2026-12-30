@@ -24,8 +24,10 @@ type Adapter interface {
 // Registry returns the first-party Adapters keyed by canonical Harness name.
 func Registry() map[board.Harness]Adapter {
 	ag := AntigravityAdapter{}
+	cc := ClaudeAdapter{}
 	return map[board.Harness]Adapter{
 		ag.Name(): ag,
+		cc.Name(): cc,
 	}
 }
 
