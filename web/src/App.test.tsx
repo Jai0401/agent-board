@@ -125,4 +125,89 @@ describe('Board UI — Ticket 01 & 02', () => {
       expect(screen.getByTestId('count-done').textContent).toBe('0');
     });
   });
+
+  it('filters by workspace and harness pills, updates tab title, favicon dot, and opt-in notifications', async () => {
+    window.localStorage.clear();
+    const notifySpy = vi.fn();
+    const requestPermission = vi.fn(async () => 'granted' as NotificationPermission);
+    class FakeNotification {
+      static permission: NotificationPermission = 'default';
+      static requestPermission = async () => {
+        const res = await requestPermission();
+        FakeNotification.permission = res;
+        return res;
+      };
+      constructor(title: string, opts?: NotificationOptions) {
+        notifySpy(title, opts);
+      }
+    }
+    vi.stubGlobal('Notification', FakeNotification);
+
+    const s1 = makeSession({
+      id: 'antigravity:a1',
+      harness: 'antigravity',
+      workspace_name: 'alpha',
+      title: 'Alpha AG',
+      state: 'working',
+    });
+    const s2 = makeSession({
+      id: 'claude:b1',
+      harness: 'claude',
+      workspace_name: 'beta',
+      title: 'Beta CC',
+      state: 'needs_review',
+    });
+    const stub = makeStubTransport([s1, s2]);
+
+    render(<App transport={stub.transport} />);
+    await screen.findByText('Alpha AG');
+
+    // Title reflects 1 needs_review; favicon has no Needs Input dot yet
+    await waitFor(() => {
+      expect(document.title).toBe('(1) Agent Board');
+    });
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    expect(icon?.href).not.toContain('f59e0b');
+
+    // Composable filters
+    const filterBar = screen.getByRole('region', { name: 'Filters' });
+    fireEvent.click(within(filterBar).getByRole('button', { name: 'alpha' }));
+    expect(screen.queryByText('Beta CC')).toBeNull();
+    expect(screen.getByTestId('count-working').textContent).toBe('1');
+    expect(screen.getByTestId('count-needs_review').textContent).toBe('0');
+
+    fireEvent.click(within(filterBar).getByRole('button', { name: 'claude' }));
+    expect(screen.queryByText('Alpha AG')).toBeNull();
+    expect(screen.getByTestId('count-working').textContent).toBe('0');
+
+    fireEvent.click(within(filterBar).getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText('Beta CC')).toBeTruthy();
+
+    // Opt in to notifications (defaults to Needs Input only)
+    fireEvent.click(screen.getByRole('button', { name: 'Alerts: Off' }));
+    await waitFor(() => {
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Alerts: On' })).toBeTruthy();
+    });
+
+    // Needs Review does not fire notification by default
+    act(() => {
+      stub.emitUpsert({ ...s1, state: 'needs_review' });
+    });
+    expect(notifySpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(document.title).toBe('(2) Agent Board');
+    });
+
+    // Needs Input fires notification and adds favicon attention dot
+    act(() => {
+      stub.emitUpsert({ ...s1, state: 'needs_input', preview: 'Need decision' });
+    });
+    expect(notifySpy).toHaveBeenCalledWith('Needs Input: Alpha AG', { body: 'Need decision' });
+    await waitFor(() => {
+      expect(document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href).toContain('f59e0b');
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

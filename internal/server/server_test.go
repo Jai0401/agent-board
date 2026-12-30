@@ -436,3 +436,49 @@ func TestTicket02_AckRemoveClearDoneRevivalAndStaleDecay(t *testing.T) {
 	}
 }
 
+func TestTicket03_ListSessionsReturnsDistinctWorkspacesAndHarnesses(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	srv, _, _ := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "f1",
+		Workspace:         "/tmp/repos/zeta",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "f2",
+		Workspace:         "/tmp/repos/alpha",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "f3",
+		Workspace:         "/tmp/repos/alpha",
+	})
+
+	resp, err := http.Get(ts.URL + "/api/sessions")
+	if err != nil {
+		t.Fatalf("GET /api/sessions: %v", err)
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Sessions   []board.Session `json:"sessions"`
+		Workspaces []string        `json:"workspaces"`
+		Harnesses  []string        `json:"harnesses"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(payload.Workspaces) != 2 || payload.Workspaces[0] != "alpha" || payload.Workspaces[1] != "zeta" {
+		t.Fatalf("expected sorted workspaces [alpha zeta], got %v", payload.Workspaces)
+	}
+	if len(payload.Harnesses) != 2 || payload.Harnesses[0] != "antigravity" || payload.Harnesses[1] != "claude" {
+		t.Fatalf("expected sorted harnesses [antigravity claude], got %v", payload.Harnesses)
+	}
+}
+

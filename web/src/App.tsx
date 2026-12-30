@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import {
+  applyFavicon,
+  formatBoardTitle,
+  loadNotificationPrefs,
+  saveNotificationPrefs,
+  type NotificationPrefs,
+} from './alerts';
 import type { AttentionState, BoardTransport, Session } from './types';
 
 const COLUMNS: { state: AttentionState; label: string }[] = [
@@ -26,15 +33,46 @@ export interface AppProps {
 
 export function App({ transport }: AppProps) {
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [selectedWorkspaces, setSelectedWorkspaces] = useState<string[]>([]);
+  const [selectedHarnesses, setSelectedHarnesses] = useState<string[]>([]);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotificationPrefs());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
+  const prevStatesRef = useRef<Map<string, AttentionState>>(new Map());
+  const notifPrefsRef = useRef<NotificationPrefs>(notifPrefs);
+  notifPrefsRef.current = notifPrefs;
+
+  function maybeNotify(updated: Session) {
+    const prefs = notifPrefsRef.current;
+    if (!prefs.enabled) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const prev = prevStatesRef.current.get(updated.id);
+    if (prev === updated.state) return;
+    const shouldNotify =
+      updated.state === 'needs_input' ||
+      (prefs.includeReview && updated.state === 'needs_review');
+    if (!shouldNotify) return;
+    const label = updated.state === 'needs_input' ? 'Needs Input' : 'Needs Review';
+    try {
+      new Notification(`${label}: ${updated.title}`, {
+        body: updated.preview || `${updated.harness}${updated.workspace_name ? ` · ${updated.workspace_name}` : ''}`,
+      });
+    } catch {
+      // Ignore Notification constructor errors in restricted environments
+    }
+  }
 
   useEffect(() => {
     let active = true;
     transport
       .listSessions()
       .then((res) => {
-        if (active) setSessions(res.sessions ?? []);
+        if (!active) return;
+        const list = res.sessions ?? [];
+        const map = new Map<string, AttentionState>();
+        for (const s of list) map.set(s.id, s.state);
+        prevStatesRef.current = map;
+        setSessions(list);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Unable to load sessions');
@@ -42,6 +80,8 @@ export function App({ transport }: AppProps) {
 
     const unsubscribe = transport.subscribe({
       onUpsert(updated) {
+        maybeNotify(updated);
+        prevStatesRef.current.set(updated.id, updated.state);
         setSessions((prev) => {
           const idx = prev.findIndex((s) => s.id === updated.id);
           if (idx === -1) return [updated, ...prev];
@@ -51,10 +91,12 @@ export function App({ transport }: AppProps) {
         });
       },
       onRemove(id) {
+        prevStatesRef.current.delete(id);
         setSessions((prev) => prev.filter((s) => s.id !== id));
       },
       onClear(ids) {
         const drop = new Set(ids);
+        for (const id of ids) prevStatesRef.current.delete(id);
         setSessions((prev) => prev.filter((s) => !drop.has(s.id)));
       },
     });
@@ -67,6 +109,30 @@ export function App({ transport }: AppProps) {
     };
   }, [transport]);
 
+  const availableWorkspaces = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sessions) if (s.workspace_name) set.add(s.workspace_name);
+    return Array.from(set).sort();
+  }, [sessions]);
+
+  const availableHarnesses = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sessions) if (s.harness) set.add(s.harness);
+    return Array.from(set).sort();
+  }, [sessions]);
+
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      if (selectedWorkspaces.length > 0 && !selectedWorkspaces.includes(s.workspace_name)) {
+        return false;
+      }
+      if (selectedHarnesses.length > 0 && !selectedHarnesses.includes(s.harness)) {
+        return false;
+      }
+      return true;
+    });
+  }, [sessions, selectedWorkspaces, selectedHarnesses]);
+
   const grouped = useMemo(() => {
     const map: Record<AttentionState, Session[]> = {
       needs_input: [],
@@ -74,17 +140,62 @@ export function App({ transport }: AppProps) {
       needs_review: [],
       done: [],
     };
-    for (const s of sessions) {
+    for (const s of filteredSessions) {
       map[s.state]?.push(s);
     }
     for (const col of COLUMNS) {
       map[col.state].sort((a, b) => Date.parse(b.state_changed_at) - Date.parse(a.state_changed_at));
     }
     return map;
-  }, [sessions]);
+  }, [filteredSessions]);
 
-  const hasNeedsInput = grouped.needs_input.length > 0;
-  const doneCount = grouped.done.length;
+  const totalNeedsInput = useMemo(
+    () => sessions.filter((s) => s.state === 'needs_input').length,
+    [sessions],
+  );
+  const totalNeedsReview = useMemo(
+    () => sessions.filter((s) => s.state === 'needs_review').length,
+    [sessions],
+  );
+
+  useEffect(() => {
+    document.title = formatBoardTitle(totalNeedsInput, totalNeedsReview);
+    applyFavicon(totalNeedsInput > 0);
+  }, [totalNeedsInput, totalNeedsReview]);
+
+  const hasNeedsInput = totalNeedsInput > 0;
+  const doneCount = sessions.filter((s) => s.state === 'done').length;
+
+  function toggleValue(list: string[], value: string): string[] {
+    return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+  }
+
+  async function toggleNotifications() {
+    if (!notifPrefs.enabled) {
+      let granted = false;
+      if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'granted') {
+          granted = true;
+        } else if (Notification.permission !== 'denied') {
+          const result = await Notification.requestPermission();
+          granted = result === 'granted';
+        }
+      }
+      const next: NotificationPrefs = { ...notifPrefs, enabled: granted };
+      setNotifPrefs(next);
+      saveNotificationPrefs(next);
+    } else {
+      const next: NotificationPrefs = { ...notifPrefs, enabled: false };
+      setNotifPrefs(next);
+      saveNotificationPrefs(next);
+    }
+  }
+
+  function toggleIncludeReview() {
+    const next: NotificationPrefs = { ...notifPrefs, includeReview: !notifPrefs.includeReview };
+    setNotifPrefs(next);
+    saveNotificationPrefs(next);
+  }
 
   async function handleAck(e: Event, id: string) {
     e.stopPropagation();
@@ -129,6 +240,24 @@ export function App({ transport }: AppProps) {
         <div class="header-controls">
           <button
             type="button"
+            class={`btn toggle-btn${notifPrefs.enabled ? ' active' : ''}`}
+            aria-pressed={notifPrefs.enabled}
+            onClick={toggleNotifications}
+          >
+            {notifPrefs.enabled ? 'Alerts: On' : 'Alerts: Off'}
+          </button>
+          {notifPrefs.enabled && (
+            <button
+              type="button"
+              class={`btn toggle-btn${notifPrefs.includeReview ? ' active' : ''}`}
+              aria-pressed={notifPrefs.includeReview}
+              onClick={toggleIncludeReview}
+            >
+              {notifPrefs.includeReview ? 'Notify: Input + Review' : 'Notify: Input only'}
+            </button>
+          )}
+          <button
+            type="button"
             class="btn"
             disabled={doneCount === 0}
             onClick={handleClearDone}
@@ -137,6 +266,64 @@ export function App({ transport }: AppProps) {
           </button>
         </div>
       </header>
+
+      {(availableWorkspaces.length > 0 || availableHarnesses.length > 0) && (
+        <div class="filter-bar" role="region" aria-label="Filters">
+          {availableWorkspaces.length > 0 && (
+            <div class="filter-group">
+              <span class="filter-label">Workspace</span>
+              {availableWorkspaces.map((ws) => {
+                const active = selectedWorkspaces.includes(ws);
+                return (
+                  <button
+                    type="button"
+                    key={ws}
+                    class={`pill${active ? ' active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setSelectedWorkspaces((prev) => toggleValue(prev, ws))}
+                  >
+                    {ws}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {availableWorkspaces.length > 0 && availableHarnesses.length > 0 && (
+            <div class="filter-divider" />
+          )}
+          {availableHarnesses.length > 0 && (
+            <div class="filter-group">
+              <span class="filter-label">Harness</span>
+              {availableHarnesses.map((h) => {
+                const active = selectedHarnesses.includes(h);
+                return (
+                  <button
+                    type="button"
+                    key={h}
+                    class={`pill${active ? ' active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setSelectedHarnesses((prev) => toggleValue(prev, h))}
+                  >
+                    {h}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {(selectedWorkspaces.length > 0 || selectedHarnesses.length > 0) && (
+            <button
+              type="button"
+              class="pill"
+              onClick={() => {
+                setSelectedWorkspaces([]);
+                setSelectedHarnesses([]);
+              }}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      )}
 
       {error && <div class="empty-column">{error}</div>}
 

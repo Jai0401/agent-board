@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -232,15 +233,36 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.clock.Now()
 	visible := make([]board.Session, 0, len(all))
+	wsSet := make(map[string]struct{})
+	hSet := make(map[string]struct{})
 	for _, sess := range all {
 		if sess.State == board.StateDone && now.Sub(sess.StateChangedAt) > board.DoneVisibleFor {
 			continue
 		}
 		visible = append(visible, sess)
+		if sess.WorkspaceName != "" {
+			wsSet[sess.WorkspaceName] = struct{}{}
+		}
+		if sess.Harness != "" {
+			hSet[string(sess.Harness)] = struct{}{}
+		}
 	}
+	workspaces := sortedKeys(wsSet)
+	harnesses := sortedKeys(hSet)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": visible,
+		"sessions":   visible,
+		"workspaces": workspaces,
+		"harnesses":  harnesses,
 	})
+}
+
+func sortedKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
