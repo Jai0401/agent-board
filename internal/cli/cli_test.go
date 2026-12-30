@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -207,5 +208,101 @@ func TestTicket05_ClaudeHookTranslationsAndParentApp(t *testing.T) {
 		if s.ID == "claude:cc-2" && s.State != board.StateDone {
 			t.Fatalf("expected working session closed to done on SessionEnd, got %+v", s)
 		}
+	}
+}
+
+func TestTicket08_InstallDryRunBackupIdempotencyAndUninstall(t *testing.T) {
+	home := t.TempDir()
+	agPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	ccPath := filepath.Join(home, ".claude", "settings.json")
+
+	// Seed existing Claude settings with a user hook that must be preserved.
+	if err := os.MkdirAll(filepath.Dir(ccPath), 0o755); err != nil {
+		t.Fatalf("mkdir claude: %v", err)
+	}
+	seedClaude := `{
+  "effortLevel": "xhigh",
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [{"type": "command", "command": "/usr/local/bin/my-user-hook"}]
+      }
+    ]
+  }
+}
+`
+	if err := os.WriteFile(ccPath, []byte(seedClaude), 0o600); err != nil {
+		t.Fatalf("write seed claude: %v", err)
+	}
+
+	fixedNow := func() time.Time { return time.Date(2026, 12, 30, 12, 30, 0, 0, time.UTC) }
+	var out bytes.Buffer
+
+	// Dry run leaves disk completely untouched.
+	err := cli.Install(cli.InstallOptions{
+		HomeDir: home,
+		Binary:  "/opt/agent-board",
+		DryRun:  true,
+		Stdout:  &out,
+		Now:     fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("dry-run install: %v", err)
+	}
+	if _, err := os.Stat(agPath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run must not create %s", agPath)
+	}
+	if got, _ := os.ReadFile(ccPath); string(got) != seedClaude {
+		t.Fatalf("dry-run must not mutate %s", ccPath)
+	}
+
+	// Real install creates AG config, merges CC config, creates backup for CC.
+	out.Reset()
+	opts := cli.InstallOptions{
+		HomeDir: home,
+		Binary:  "/opt/agent-board",
+		Stdout:  &out,
+		Now:     fixedNow,
+	}
+	if err := cli.Install(opts); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(ccPath + ".bak.20261230-123000"); err != nil {
+		t.Fatalf("expected timestamped backup for claude settings: %v", err)
+	}
+	agData, _ := os.ReadFile(agPath)
+	if !strings.Contains(string(agData), `"agent-board"`) || !strings.Contains(string(agData), `hook antigravity`) {
+		t.Fatalf("unexpected antigravity hooks.json: %s", agData)
+	}
+
+	// Repeated install is strictly idempotent (zero duplicate entries).
+	if err := cli.Install(opts); err != nil {
+		t.Fatalf("second install: %v", err)
+	}
+	ccRaw, _ := os.ReadFile(ccPath)
+	var ccObj map[string]any
+	if err := json.Unmarshal(ccRaw, &ccObj); err != nil {
+		t.Fatalf("parse claude settings: %v", err)
+	}
+	stopHooks := ccObj["hooks"].(map[string]any)["Stop"].([]any)
+	if len(stopHooks) != 2 {
+		t.Fatalf("expected exactly 2 Stop hook groups (user + agent-board), got %d: %s", len(stopHooks), ccRaw)
+	}
+	if ccObj["effortLevel"] != "xhigh" {
+		t.Fatalf("expected user setting effortLevel preserved, got %v", ccObj["effortLevel"])
+	}
+
+	// Uninstall removes only agent-board entries and preserves user hook.
+	if err := cli.Uninstall(opts); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	agAfter, _ := os.ReadFile(agPath)
+	if strings.Contains(string(agAfter), `"agent-board"`) {
+		t.Fatalf("expected agent-board removed from antigravity hooks.json: %s", agAfter)
+	}
+	ccAfter, _ := os.ReadFile(ccPath)
+	if strings.Contains(string(ccAfter), "hook claude") || !strings.Contains(string(ccAfter), "my-user-hook") {
+		t.Fatalf("expected only agent-board removed from claude settings: %s", ccAfter)
 	}
 }

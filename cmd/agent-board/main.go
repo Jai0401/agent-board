@@ -110,9 +110,35 @@ func runHook(args []string) int {
 	})
 }
 
+func runInstall(args []string, uninstall bool) error {
+	name := "install"
+	if uninstall {
+		name = "uninstall"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	dryRun := fs.Bool("dry-run", false, "Preview changes without writing files")
+	binary := fs.String("binary", "", "Path to agent-board binary (defaults to current executable)")
+	home := fs.String("home", "", "Home directory containing Harness configs (defaults to $HOME)")
+	port := fs.Int("port", 4242, "Daemon loopback port")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	opts := cli.InstallOptions{
+		HomeDir: *home,
+		Binary:  *binary,
+		Port:    *port,
+		DryRun:  *dryRun,
+		Stdout:  os.Stdout,
+	}
+	if uninstall {
+		return cli.Uninstall(opts)
+	}
+	return cli.Install(opts)
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: agent-board <serve|hook> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-board <serve|hook|install|uninstall> [flags]\n")
 		os.Exit(1)
 	}
 	var err error
@@ -121,8 +147,12 @@ func main() {
 		err = runServe(os.Args[2:])
 	case "hook":
 		os.Exit(runHook(os.Args[2:]))
+	case "install":
+		err = runInstall(os.Args[2:], false)
+	case "uninstall":
+		err = runInstall(os.Args[2:], true)
 	default:
-		err = fmt.Errorf("unknown subcommand %q (expected serve, hook)", os.Args[1])
+		err = fmt.Errorf("unknown subcommand %q (expected serve, hook, install, uninstall)", os.Args[1])
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-board: %v\n", err)

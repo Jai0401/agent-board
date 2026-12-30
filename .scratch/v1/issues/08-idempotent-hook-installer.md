@@ -4,11 +4,11 @@
 
 **Blocked by:** 04: Antigravity Adapter & Fail-Open Hook Emitter (`hook antigravity`), 05: Claude Code Adapter (`hook claude`)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `agent-board install` creates Antigravity's global hooks config if absent, or safely merges Agent Board hook entries into existing Antigravity and Claude Code configs without clobbering user-defined hooks.
-- [ ] Running `agent-board install` multiple times is strictly idempotent (produces zero duplicate hook entries).
-- [ ] Both `install` and `uninstall` create a timestamped backup before modifying any existing config file.
-- [ ] Passing `--dry-run` to `install` or `uninstall` prints the planned changes without modifying any files on disk.
-- [ ] `agent-board uninstall` removes only Agent Board-managed hook entries while leaving all pre-existing user hooks untouched.
-- [ ] CLI Boundary tests against temporary home/config directories verify first-time creation, merge preservation, idempotency, backups, `--dry-run`, and clean uninstall.
+- [x] `agent-board install` creates Antigravity's global hooks config if absent, or safely merges Agent Board hook entries into existing Antigravity and Claude Code configs without clobbering user-defined hooks.
+- [x] Running `agent-board install` multiple times is strictly idempotent (produces zero duplicate hook entries).
+- [x] Both `install` and `uninstall` create a timestamped backup before modifying any existing config file.
+- [x] Passing `--dry-run` to `install` or `uninstall` prints the planned changes without modifying any files on disk.
+- [x] `agent-board uninstall` removes only Agent Board-managed hook entries while leaving all pre-existing user hooks untouched.
+- [x] CLI Boundary tests against temporary home/config directories verify first-time creation, merge preservation, idempotency, backups, `--dry-run`, and clean uninstall.
