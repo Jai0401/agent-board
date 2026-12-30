@@ -395,14 +395,16 @@ export function App({ transport }: AppProps) {
       <header class="board-header">
         <div class="brand">
           <svg
-            class="geist-mark"
-            width="13"
-            height="11"
-            viewBox="0 0 13 11"
+            class="brand-mark"
+            width="14"
+            height="12"
+            viewBox="0 0 14 12"
             fill="currentColor"
             aria-hidden="true"
           >
-            <path d="M6.5 0L13 11H0L6.5 0Z" />
+            <rect x="0" y="0" width="3" height="12" rx="0.75" />
+            <rect x="5.5" y="0" width="3" height="7.5" rx="0.75" />
+            <rect x="11" y="0" width="3" height="10" rx="0.75" />
           </svg>
           <span class="brand-slash" aria-hidden="true">/</span>
           <span>Agent Board</span>
