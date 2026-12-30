@@ -1,4 +1,12 @@
-import type { BoardEventHandlers, BoardTransport, FocusResult, PeekResponse, Session, SessionsResponse } from './types';
+import type {
+  BoardEventHandlers,
+  BoardTransport,
+  DiscoveredSession,
+  FocusResult,
+  PeekResponse,
+  Session,
+  SessionsResponse,
+} from './types';
 
 export function createHttpTransport(baseUrl = ''): BoardTransport {
   return {
@@ -26,6 +34,28 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
         throw new Error(`Failed to focus harness: ${res.status}`);
       }
       return res.json();
+    },
+
+    async discoverImports(): Promise<DiscoveredSession[]> {
+      const res = await fetch(`${baseUrl}/api/import/discover`);
+      if (!res.ok) {
+        throw new Error(`Failed to discover sessions: ${res.status}`);
+      }
+      const data = (await res.json()) as { sessions?: DiscoveredSession[] };
+      return data.sessions ?? [];
+    },
+
+    async importSessions(sessions: DiscoveredSession[]): Promise<Session[]> {
+      const res = await fetch(`${baseUrl}/api/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessions }),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to import sessions: ${res.status}`);
+      }
+      const data = (await res.json()) as { imported?: Session[] };
+      return data.imported ?? [];
     },
 
     async ackSession(id: string): Promise<Session> {

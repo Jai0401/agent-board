@@ -6,7 +6,7 @@ import {
   saveNotificationPrefs,
   type NotificationPrefs,
 } from './alerts';
-import type { AttentionState, BoardTransport, PeekResponse, Session } from './types';
+import type { AttentionState, BoardTransport, DiscoveredSession, PeekResponse, Session } from './types';
 
 const COLUMNS: { state: AttentionState; label: string }[] = [
   { state: 'needs_input', label: 'Needs Input' },
@@ -51,6 +51,11 @@ export function App({ transport }: AppProps) {
   const [peekError, setPeekError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [focusNotice, setFocusNotice] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<DiscoveredSession[]>([]);
+  const [selectedImports, setSelectedImports] = useState<string[]>([]);
   const prevStatesRef = useRef<Map<string, AttentionState>>(new Map());
   const notifPrefsRef = useRef<NotificationPrefs>(notifPrefs);
   notifPrefsRef.current = notifPrefs;
@@ -291,6 +296,42 @@ export function App({ transport }: AppProps) {
     }
   }
 
+  async function openImportPicker() {
+    setImportOpen(true);
+    setImportLoading(true);
+    setImportError(null);
+    setSelectedImports([]);
+    try {
+      const found = await transport.discoverImports();
+      setCandidates(found);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Unable to discover sessions');
+      setCandidates([]);
+    } finally {
+      setImportLoading(false);
+    }
+  }
+
+  async function commitImport() {
+    const chosen = candidates.filter((c) => selectedImports.includes(c.id));
+    if (chosen.length === 0) return;
+    try {
+      const imported = await transport.importSessions(chosen);
+      setSessions((prev) => {
+        const next = prev.slice();
+        for (const item of imported) {
+          const idx = next.findIndex((s) => s.id === item.id);
+          if (idx === -1) next.unshift(item);
+          else next[idx] = item;
+        }
+        return next;
+      });
+      setImportOpen(false);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Unable to import sessions');
+    }
+  }
+
   async function handleClearDone() {
     try {
       const ids = await transport.clearDone();
@@ -330,6 +371,9 @@ export function App({ transport }: AppProps) {
               {notifPrefs.includeReview ? 'Notify: Input + Review' : 'Notify: Input only'}
             </button>
           )}
+          <button type="button" class="btn" onClick={openImportPicker}>
+            Import
+          </button>
           <button
             type="button"
             class="btn"
@@ -647,6 +691,97 @@ export function App({ transport }: AppProps) {
               </div>
             </div>
           </aside>
+        </div>
+      )}
+
+      {importOpen && (
+        <div class="modal-backdrop" onClick={() => setImportOpen(false)}>
+          <div
+            class="modal"
+            role="dialog"
+            aria-label="Import Sessions"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div class="drawer-header">
+              <div>
+                <h2 class="drawer-title">Import Sessions</h2>
+                <span class="header-meta">Recent local Antigravity and Claude Code sessions</span>
+              </div>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="Close Import"
+                onClick={() => setImportOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div class="drawer-body">
+              {importLoading ? (
+                <div class="drawer-text muted">Scanning recent local sessions…</div>
+              ) : importError ? (
+                <div class="drawer-notice">{importError}</div>
+              ) : candidates.length === 0 ? (
+                <div class="empty-column">No new recent sessions found.</div>
+              ) : (
+                <>
+                  <div class="card-actions">
+                    <button
+                      type="button"
+                      class="pill"
+                      onClick={() => setSelectedImports(candidates.map((c) => c.id))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      class="pill"
+                      onClick={() => setSelectedImports([])}
+                    >
+                      Select None
+                    </button>
+                  </div>
+                  <div class="import-list">
+                    {candidates.map((c) => {
+                      const checked = selectedImports.includes(c.id);
+                      return (
+                        <label class="import-row" key={c.id}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => setSelectedImports((prev) => toggleValue(prev, c.id))}
+                          />
+                          <div class="import-info">
+                            <div class="import-title">{c.title}</div>
+                            <div class="card-meta-row">
+                              <span class="badge badge-harness">{c.harness}</span>
+                              {c.workspace_name && (
+                                <span class="badge badge-workspace">{c.workspace_name}</span>
+                              )}
+                              <span class="header-meta">{STATE_LABELS[c.state]}</span>
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+            <div class="drawer-footer">
+              <button type="button" class="btn" onClick={() => setImportOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={selectedImports.length === 0}
+                onClick={commitImport}
+              >
+                Import Selected ({selectedImports.length})
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

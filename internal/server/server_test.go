@@ -634,3 +634,87 @@ func TestTicket07_FocusDelegatesToWindowFocuserAndReturnsFallback(t *testing.T) 
 	}
 }
 
+func TestTicket09_OnDemandImportDiscoveryExclusionAndSelectiveCommit(t *testing.T) {
+	home := t.TempDir()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clk := newFakeClock(now)
+
+	// Seed an Antigravity transcript fixture
+	agLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", "ag-imp-1", ".system_generated", "logs")
+	if err := os.MkdirAll(agLogDir, 0o755); err != nil {
+		t.Fatalf("mkdir ag: %v", err)
+	}
+	agFile := filepath.Join(agLogDir, "transcript.jsonl")
+	_ = os.WriteFile(agFile, []byte(`{"type":"USER_INPUT","content":"<USER_REQUEST>Refactor auth</USER_REQUEST>"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"Done refactoring."}`+"\n"), 0o600)
+
+	// Seed two Claude Code transcript fixtures (one already on board, one new)
+	ccDir := filepath.Join(home, ".claude", "projects", "-repo-api")
+	if err := os.MkdirAll(ccDir, 0o755); err != nil {
+		t.Fatalf("mkdir cc: %v", err)
+	}
+	ccNew := filepath.Join(ccDir, "cc-new.jsonl")
+	_ = os.WriteFile(ccNew, []byte(`{"type":"user","sessionId":"cc-new","cwd":"/repo/api","message":{"role":"user","content":"Add OpenTelemetry"}}`+"\n"+`{"type":"assistant","sessionId":"cc-new","message":{"role":"assistant","content":[{"type":"text","text":"Wired OTel spans."}]}}`+"\n"), 0o600)
+	ccExisting := filepath.Join(ccDir, "cc-exist.jsonl")
+	_ = os.WriteFile(ccExisting, []byte(`{"type":"user","sessionId":"cc-exist","cwd":"/repo/api","message":{"role":"user","content":"Already tracked"}}`+"\n"), 0o600)
+
+	dbPath := filepath.Join(t.TempDir(), "board.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv := server.New(server.Config{Store: st, Clock: clk, HomeDir: home})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Zero automatic startup scraping
+	if initial := getSessions(t, ts.URL); len(initial) != 0 {
+		t.Fatalf("expected 0 sessions on startup (no auto-scrape), got %+v", initial)
+	}
+
+	// Put cc-exist on the Board via Signal
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "cc-exist",
+		Workspace:         "/repo/api",
+	})
+
+	// Discover excludes cc-exist and returns ag-imp-1 and cc-new
+	resp, err := http.Get(ts.URL + "/api/import/discover?hours=72")
+	if err != nil {
+		t.Fatalf("GET discover: %v", err)
+	}
+	var disc struct {
+		Sessions []board.DiscoveredSession `json:"sessions"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&disc)
+	resp.Body.Close()
+
+	if len(disc.Sessions) != 2 {
+		t.Fatalf("expected 2 discovered candidates, got %d: %+v", len(disc.Sessions), disc.Sessions)
+	}
+
+	// Selective import: pick only cc-new
+	var selected []board.DiscoveredSession
+	for _, c := range disc.Sessions {
+		if c.ExternalSessionID == "cc-new" {
+			selected = append(selected, c)
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"sessions": selected})
+	impResp, err := http.Post(ts.URL+"/api/import", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST import: %v", err)
+	}
+	impResp.Body.Close()
+	if impResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on import, got %d", impResp.StatusCode)
+	}
+
+	after := getSessions(t, ts.URL)
+	if len(after) != 2 {
+		t.Fatalf("expected 2 sessions after selective import, got %+v", after)
+	}
+}
+

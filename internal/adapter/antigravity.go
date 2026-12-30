@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -165,6 +167,47 @@ func (AntigravityAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript,
 	}, nil
 }
 
-func (AntigravityAdapter) DiscoverRecent(_ string, _ time.Time) ([]board.DiscoveredSession, error) {
-	return nil, nil
+func (a AntigravityAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.DiscoveredSession, error) {
+	pattern := filepath.Join(homeDir, ".gemini", "antigravity", "brain", "*", ".system_generated", "logs", "transcript.jsonl")
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]board.DiscoveredSession, 0)
+	for _, path := range matches {
+		info, err := os.Stat(path)
+		if err != nil || info.ModTime().Before(since) {
+			continue
+		}
+		// Path shape: .../.gemini/antigravity/brain/<conversationID>/.system_generated/logs/transcript.jsonl
+		convDir := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+		convID := filepath.Base(convDir)
+		if convID == "" || convID == "." || convID == "brain" {
+			continue
+		}
+		peek, _ := a.ReadPeek(path)
+		title := board.TruncateRunes(peek.InitialPrompt, board.MaxTitleRunes)
+		if title == "" {
+			title = "Antigravity session"
+		}
+		preview := board.TruncateRunes(peek.LastAssistantMessage, board.MaxPreviewRunes)
+		if preview == "" {
+			preview = board.TruncateRunes(peek.InitialPrompt, board.MaxPreviewRunes)
+		}
+		state := board.StateDone
+		if peek.LastAssistantMessage != "" && time.Since(info.ModTime()) <= 24*time.Hour {
+			state = board.StateNeedsReview
+		}
+		out = append(out, board.DiscoveredSession{
+			ID:                board.SessionID(board.HarnessAntigravity, convID),
+			Harness:           board.HarnessAntigravity,
+			ExternalSessionID: convID,
+			Title:             title,
+			State:             state,
+			Preview:           preview,
+			TranscriptPath:    path,
+			LastActivityAt:    info.ModTime().UTC(),
+		})
+	}
+	return out, nil
 }

@@ -136,9 +136,27 @@ func runInstall(args []string, uninstall bool) error {
 	return cli.Install(opts)
 }
 
+func runImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	all := fs.Bool("all", false, "Import all discovered recent sessions into the running daemon")
+	hours := fs.Int("hours", 72, "Look back window in hours")
+	home := fs.String("home", "", "Home directory containing Harness transcripts (defaults to $HOME)")
+	port := fs.Int("port", 4242, "Daemon loopback port")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return cli.RunImport(cli.ImportOptions{
+		HomeDir: *home,
+		Hours:   *hours,
+		Port:    *port,
+		All:     *all,
+		Stdout:  os.Stdout,
+	})
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: agent-board <serve|hook|install|uninstall> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-board <serve|hook|install|uninstall|import> [flags]\n")
 		os.Exit(1)
 	}
 	var err error
@@ -151,8 +169,10 @@ func main() {
 		err = runInstall(os.Args[2:], false)
 	case "uninstall":
 		err = runInstall(os.Args[2:], true)
+	case "import":
+		err = runImport(os.Args[2:])
 	default:
-		err = fmt.Errorf("unknown subcommand %q (expected serve, hook, install, uninstall)", os.Args[1])
+		err = fmt.Errorf("unknown subcommand %q (expected serve, hook, install, uninstall, import)", os.Args[1])
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-board: %v\n", err)

@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -233,6 +235,66 @@ func (ClaudeAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, erro
 	}, nil
 }
 
-func (ClaudeAdapter) DiscoverRecent(_ string, _ time.Time) ([]board.DiscoveredSession, error) {
-	return nil, nil
+func (c ClaudeAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.DiscoveredSession, error) {
+	pattern := filepath.Join(homeDir, ".claude", "projects", "*", "*.jsonl")
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]board.DiscoveredSession, 0)
+	for _, path := range matches {
+		info, err := os.Stat(path)
+		if err != nil || info.ModTime().Before(since) {
+			continue
+		}
+		headLines, _, ok, _ := readBoundedJSONL(path, peekHeadBytes, peekTailBytes)
+		if !ok {
+			continue
+		}
+		var sessionID, workspace string
+		for _, line := range headLines {
+			var entry claudeTranscriptLine
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if sessionID == "" && strings.TrimSpace(entry.SessionID) != "" {
+				sessionID = strings.TrimSpace(entry.SessionID)
+			}
+			if workspace == "" && strings.TrimSpace(entry.CWD) != "" {
+				workspace = strings.TrimSpace(entry.CWD)
+			}
+			if sessionID != "" && workspace != "" {
+				break
+			}
+		}
+		if sessionID == "" {
+			sessionID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		}
+		peek, _ := c.ReadPeek(path)
+		title := board.TruncateRunes(peek.InitialPrompt, board.MaxTitleRunes)
+		if title == "" {
+			title = "Claude Code session"
+		}
+		preview := board.TruncateRunes(peek.LastAssistantMessage, board.MaxPreviewRunes)
+		if preview == "" {
+			preview = board.TruncateRunes(peek.InitialPrompt, board.MaxPreviewRunes)
+		}
+		state := board.StateDone
+		if peek.LastAssistantMessage != "" && time.Since(info.ModTime()) <= 24*time.Hour {
+			state = board.StateNeedsReview
+		}
+		out = append(out, board.DiscoveredSession{
+			ID:                board.SessionID(board.HarnessClaude, sessionID),
+			Harness:           board.HarnessClaude,
+			ExternalSessionID: sessionID,
+			Workspace:         workspace,
+			WorkspaceName:     board.DeriveWorkspaceName(workspace),
+			Title:             title,
+			State:             state,
+			Preview:           preview,
+			TranscriptPath:    path,
+			LastActivityAt:    info.ModTime().UTC(),
+		})
+	}
+	return out, nil
 }

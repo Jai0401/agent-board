@@ -306,3 +306,40 @@ func TestTicket08_InstallDryRunBackupIdempotencyAndUninstall(t *testing.T) {
 		t.Fatalf("expected only agent-board removed from claude settings: %s", ccAfter)
 	}
 }
+
+func TestTicket09_CLIImportDiscoversAndImports(t *testing.T) {
+	home := t.TempDir()
+	agLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", "cli-ag-1", ".system_generated", "logs")
+	if err := os.MkdirAll(agLogDir, 0o755); err != nil {
+		t.Fatalf("mkdir ag: %v", err)
+	}
+	_ = os.WriteFile(
+		filepath.Join(agLogDir, "transcript.jsonl"),
+		[]byte(`{"type":"USER_INPUT","content":"<USER_REQUEST>CLI import test</USER_REQUEST>"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"Complete."}`+"\n"),
+		0o600,
+	)
+
+	ts := startBoardServer(t)
+	port := serverPort(t, ts.URL)
+
+	var out bytes.Buffer
+	// Preview mode does not import
+	if err := cli.RunImport(cli.ImportOptions{HomeDir: home, Hours: 72, Port: port, All: false, Stdout: &out}); err != nil {
+		t.Fatalf("preview import: %v", err)
+	}
+	if !strings.Contains(out.String(), "cli-ag-1") {
+		t.Fatalf("expected preview to list cli-ag-1, got: %s", out.String())
+	}
+	if got := listSessions(t, ts.URL); len(got) != 0 {
+		t.Fatalf("expected 0 sessions after preview import, got %+v", got)
+	}
+
+	// --all imports into daemon
+	out.Reset()
+	if err := cli.RunImport(cli.ImportOptions{HomeDir: home, Hours: 72, Port: port, All: true, Stdout: &out}); err != nil {
+		t.Fatalf("all import: %v", err)
+	}
+	if got := listSessions(t, ts.URL); len(got) != 1 || got[0].ExternalSessionID != "cli-ag-1" {
+		t.Fatalf("expected cli-ag-1 imported, got %+v", got)
+	}
+}

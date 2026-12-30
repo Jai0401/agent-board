@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +71,7 @@ type Config struct {
 	Store   *store.SQLiteStore
 	Clock   board.Clock
 	Focuser board.WindowFocuser
+	HomeDir string
 }
 
 // Server serves the loopback HTTP/SSE API and embedded static UI.
@@ -76,6 +79,7 @@ type Server struct {
 	store   *store.SQLiteStore
 	clock   board.Clock
 	focuser board.WindowFocuser
+	homeDir string
 	broker  *broker
 	mux     *http.ServeMux
 }
@@ -90,10 +94,15 @@ func New(cfg Config) *Server {
 	if focuser == nil {
 		focuser = focus.New()
 	}
+	home := strings.TrimSpace(cfg.HomeDir)
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
 	s := &Server{
 		store:   cfg.Store,
 		clock:   clk,
 		focuser: focuser,
+		homeDir: home,
 		broker:  newBroker(),
 		mux:     http.NewServeMux(),
 	}
@@ -109,6 +118,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{id}/focus", s.handleFocus)
 	s.mux.HandleFunc("POST /api/sessions/{id}/ack", s.handleAck)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
+	s.mux.HandleFunc("GET /api/import/discover", s.handleDiscoverImport)
+	s.mux.HandleFunc("POST /api/import", s.handleImport)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.Handle("/", ui.Handler())
 }
@@ -382,6 +393,97 @@ func (s *Server) handleClearDone(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broker.publish("board_cleared", map[string]any{"ids": ids})
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": len(ids), "ids": ids})
+}
+
+func (s *Server) handleDiscoverImport(w http.ResponseWriter, r *http.Request) {
+	hours := 72
+	if q := strings.TrimSpace(r.URL.Query().Get("hours")); q != "" {
+		if parsed, err := strconv.Atoi(q); err == nil && parsed > 0 && parsed <= 720 {
+			hours = parsed
+		}
+	}
+	since := s.clock.Now().Add(-time.Duration(hours) * time.Hour)
+	existing, err := s.store.ListSessions()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	existingIDs := make(map[string]struct{}, len(existing))
+	for _, sess := range existing {
+		existingIDs[sess.ID] = struct{}{}
+	}
+
+	candidates := make([]board.DiscoveredSession, 0)
+	for _, ad := range adapter.Registry() {
+		found, err := ad.DiscoverRecent(s.homeDir, since)
+		if err != nil {
+			continue
+		}
+		for _, c := range found {
+			if _, present := existingIDs[c.ID]; present {
+				continue
+			}
+			candidates = append(candidates, c)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].LastActivityAt.After(candidates[j].LastActivityAt)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": candidates})
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Sessions []board.DiscoveredSession `json:"sessions"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid import JSON"})
+		return
+	}
+	now := s.clock.Now()
+	imported := make([]board.Session, 0, len(body.Sessions))
+	for _, c := range body.Sessions {
+		harness := board.Harness(strings.ToLower(strings.TrimSpace(string(c.Harness))))
+		extID := strings.TrimSpace(c.ExternalSessionID)
+		if harness == "" || extID == "" {
+			continue
+		}
+		state := c.State
+		if state != board.StateNeedsReview && state != board.StateDone && state != board.StateWorking && state != board.StateNeedsInput {
+			state = board.StateDone
+		}
+		lastAct := c.LastActivityAt.UTC()
+		if lastAct.IsZero() {
+			lastAct = now
+		}
+		title := board.TruncateRunes(c.Title, board.MaxTitleRunes)
+		if title == "" {
+			title = "Imported session"
+		}
+		ws := strings.TrimSpace(c.Workspace)
+		sess := board.Session{
+			ID:                board.SessionID(harness, extID),
+			Harness:           harness,
+			ExternalSessionID: extID,
+			Workspace:         ws,
+			WorkspaceName:     board.DeriveWorkspaceName(ws),
+			Title:             title,
+			State:             state,
+			Preview:           board.TruncateRunes(c.Preview, board.MaxPreviewRunes),
+			TranscriptPath:    strings.TrimSpace(c.TranscriptPath),
+			StateChangedAt:    lastAct,
+			LastSignalAt:      lastAct,
+			CreatedAt:         lastAct,
+		}
+		saved, err := s.store.UpsertSession(sess)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		s.broker.publish("session_upserted", saved)
+		imported = append(imported, saved)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported})
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

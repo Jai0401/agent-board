@@ -80,6 +80,8 @@ export interface BoardTransport {
   listSessions(): Promise<SessionsResponse>;
   peekSession(id: string): Promise<PeekResponse>;
   focusSession(id: string): Promise<FocusResult>;
+  discoverImports(): Promise<DiscoveredSession[]>;
+  importSessions(sessions: DiscoveredSession[]): Promise<Session[]>;
   ackSession(id: string): Promise<Session>;
   removeSession(id: string): Promise<void>;
   clearDone(): Promise<string[]>;

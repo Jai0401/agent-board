@@ -1,7 +1,14 @@
 import { render, screen, within, act, fireEvent, waitFor } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import type { BoardEventHandlers, BoardTransport, FocusResult, PeekResponse, Session } from './types';
+import type {
+  BoardEventHandlers,
+  BoardTransport,
+  DiscoveredSession,
+  FocusResult,
+  PeekResponse,
+  Session,
+} from './types';
 
 function makeSession(overrides: Partial<Session>): Session {
   const now = new Date().toISOString();
@@ -28,6 +35,7 @@ function makeStubTransport(
   initial: Session[],
   peekMap: Record<string, PeekResponse> = {},
   focusResult: FocusResult = { focused: true, target_app: 'Antigravity' },
+  discovered: DiscoveredSession[] = [],
 ) {
   let handlers: BoardEventHandlers | null = null;
   const peekSession = vi.fn(async (id: string) => {
@@ -40,6 +48,21 @@ function makeStubTransport(
     };
   });
   const focusSession = vi.fn(async (_id: string) => focusResult);
+  const discoverImports = vi.fn(async () => discovered);
+  const importSessions = vi.fn(async (items: DiscoveredSession[]) =>
+    items.map((c) =>
+      makeSession({
+        id: c.id,
+        harness: c.harness,
+        external_session_id: c.external_session_id,
+        workspace: c.workspace,
+        workspace_name: c.workspace_name,
+        title: c.title,
+        state: c.state,
+        preview: c.preview,
+      }),
+    ),
+  );
   const ackSession = vi.fn(async (id: string) => {
     const found = initial.find((s) => s.id === id) ?? makeSession({ id });
     return { ...found, state: 'done' as const, acknowledged_at: new Date().toISOString() };
@@ -53,6 +76,8 @@ function makeStubTransport(
     },
     peekSession,
     focusSession,
+    discoverImports,
+    importSessions,
     ackSession,
     removeSession,
     clearDone,
@@ -67,6 +92,8 @@ function makeStubTransport(
     transport,
     peekSession,
     focusSession,
+    discoverImports,
+    importSessions,
     ackSession,
     removeSession,
     clearDone,
@@ -305,5 +332,49 @@ describe('Board UI — Ticket 01 & 02', () => {
     });
     // Clicking jump must not open peek drawer
     expect(screen.queryByRole('dialog', { name: 'Session Peek' })).toBeNull();
+  });
+
+  it('opens Import picker, selects subset, and imports cards onto the Board', async () => {
+    const c1: DiscoveredSession = {
+      id: 'antigravity:d1',
+      harness: 'antigravity',
+      external_session_id: 'd1',
+      workspace: '',
+      workspace_name: '',
+      title: 'Recovered AG session',
+      state: 'needs_review',
+      preview: 'Ready to inspect',
+      transcript_path: '/tmp/d1.jsonl',
+      last_activity_at: new Date().toISOString(),
+    };
+    const c2: DiscoveredSession = {
+      id: 'claude:d2',
+      harness: 'claude',
+      external_session_id: 'd2',
+      workspace: '/repo/api',
+      workspace_name: 'api',
+      title: 'Recovered CC session',
+      state: 'done',
+      preview: 'Done',
+      transcript_path: '/tmp/d2.jsonl',
+      last_activity_at: new Date().toISOString(),
+    };
+    const stub = makeStubTransport([], {}, { focused: true }, [c1, c2]);
+
+    render(<App transport={stub.transport} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Import Sessions' });
+    expect(stub.discoverImports).toHaveBeenCalledTimes(1);
+    const firstOption = await within(dialog).findByText('Recovered AG session');
+    fireEvent.click(firstOption);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import Selected (1)' }));
+    await waitFor(() => {
+      expect(stub.importSessions).toHaveBeenCalledWith([c1]);
+      expect(screen.queryByRole('dialog', { name: 'Import Sessions' })).toBeNull();
+      expect(screen.getByText('Recovered AG session')).toBeTruthy();
+      expect(screen.queryByText('Recovered CC session')).toBeNull();
+    });
   });
 });
