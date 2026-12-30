@@ -1,5 +1,5 @@
-import { render, screen, within, act } from '@testing-library/preact';
-import { describe, expect, it } from 'vitest';
+import { render, screen, within, act, fireEvent, waitFor } from '@testing-library/preact';
+import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { BoardEventHandlers, BoardTransport, Session } from './types';
 
@@ -26,10 +26,20 @@ function makeSession(overrides: Partial<Session>): Session {
 
 function makeStubTransport(initial: Session[]) {
   let handlers: BoardEventHandlers | null = null;
+  const ackSession = vi.fn(async (id: string) => {
+    const found = initial.find((s) => s.id === id) ?? makeSession({ id });
+    return { ...found, state: 'done' as const, acknowledged_at: new Date().toISOString() };
+  });
+  const removeSession = vi.fn(async (_id: string) => {});
+  const clearDone = vi.fn(async () => ['antigravity:s1']);
+
   const transport: BoardTransport = {
     async listSessions() {
       return { sessions: initial };
     },
+    ackSession,
+    removeSession,
+    clearDone,
     subscribe(h) {
       handlers = h;
       return () => {
@@ -39,13 +49,16 @@ function makeStubTransport(initial: Session[]) {
   };
   return {
     transport,
+    ackSession,
+    removeSession,
+    clearDone,
     emitUpsert(s: Session) {
       handlers?.onUpsert(s);
     },
   };
 }
 
-describe('Board UI — Ticket 01 Walking Skeleton', () => {
+describe('Board UI — Ticket 01 & 02', () => {
   it('renders 4 columns, 5-field cards, subagent badge, and moves cards live via SSE', async () => {
     const working = makeSession({
       id: 'antigravity:s1',
@@ -83,5 +96,33 @@ describe('Board UI — Ticket 01 Walking Skeleton', () => {
     expect(within(reviewCol).getByText('All tests passed')).toBeTruthy();
     expect(screen.getByTestId('count-working').textContent).toBe('0');
     expect(screen.getByTestId('count-needs_review').textContent).toBe('1');
+  });
+
+  it('acknowledges Needs Review card, removes card, clears done, and shows stale badge', async () => {
+    const review = makeSession({ id: 'antigravity:s1', title: 'Review auth', state: 'needs_review' });
+    const staleDone = makeSession({ id: 'claude:s2', harness: 'claude', title: 'Old crash', state: 'done', stale: true });
+    const stub = makeStubTransport([review, staleDone]);
+
+    render(<App transport={stub.transport} />);
+    await screen.findByText('Review auth');
+    expect(screen.getByText('stale')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge Review auth' }));
+    await waitFor(() => {
+      expect(stub.ackSession).toHaveBeenCalledWith('antigravity:s1');
+      expect(screen.getByTestId('count-done').textContent).toBe('2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Old crash' }));
+    await waitFor(() => {
+      expect(stub.removeSession).toHaveBeenCalledWith('claude:s2');
+      expect(screen.queryByText('Old crash')).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Done' }));
+    await waitFor(() => {
+      expect(stub.clearDone).toHaveBeenCalled();
+      expect(screen.getByTestId('count-done').textContent).toBe('0');
+    });
   });
 });

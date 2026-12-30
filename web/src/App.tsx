@@ -84,6 +84,37 @@ export function App({ transport }: AppProps) {
   }, [sessions]);
 
   const hasNeedsInput = grouped.needs_input.length > 0;
+  const doneCount = grouped.done.length;
+
+  async function handleAck(e: Event, id: string) {
+    e.stopPropagation();
+    try {
+      const updated = await transport.ackSession(id);
+      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to acknowledge session');
+    }
+  }
+
+  async function handleRemove(e: Event, id: string) {
+    e.stopPropagation();
+    try {
+      await transport.removeSession(id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove session');
+    }
+  }
+
+  async function handleClearDone() {
+    try {
+      const ids = await transport.clearDone();
+      const drop = new Set(ids);
+      setSessions((prev) => prev.filter((s) => !drop.has(s.id) && s.state !== 'done'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to clear done sessions');
+    }
+  }
 
   return (
     <div class="board-shell">
@@ -91,8 +122,20 @@ export function App({ transport }: AppProps) {
         <div class="brand">
           <span class={`brand-dot${hasNeedsInput ? ' alert' : ''}`} />
           <span>Agent Board</span>
+          <span class="header-meta">
+            {sessions.length} session{sessions.length === 1 ? '' : 's'}
+          </span>
         </div>
-        <div class="header-meta">{sessions.length} session{sessions.length === 1 ? '' : 's'}</div>
+        <div class="header-controls">
+          <button
+            type="button"
+            class="btn"
+            disabled={doneCount === 0}
+            onClick={handleClearDone}
+          >
+            Clear Done
+          </button>
+        </div>
       </header>
 
       {error && <div class="empty-column">{error}</div>}
@@ -124,12 +167,35 @@ export function App({ transport }: AppProps) {
                       <article class="card" data-state={s.state} data-session-id={s.id} key={s.id}>
                         <div class="card-title-row">
                           <div class="card-title">{s.title}</div>
+                          <div class="card-actions">
+                            {(s.state === 'needs_review' || s.state === 'needs_input') && (
+                              <button
+                                type="button"
+                                class="icon-btn ack"
+                                title="Acknowledge"
+                                aria-label={`Acknowledge ${s.title}`}
+                                onClick={(e) => handleAck(e, s.id)}
+                              >
+                                ✓
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              class="icon-btn remove"
+                              title="Remove from Board"
+                              aria-label={`Remove ${s.title}`}
+                              onClick={(e) => handleRemove(e, s.id)}
+                            >
+                              ×
+                            </button>
+                          </div>
                         </div>
                         <div class="card-meta-row">
                           <span class="badge badge-harness">{s.harness}</span>
                           {s.workspace_name && (
                             <span class="badge badge-workspace">{s.workspace_name}</span>
                           )}
+                          {s.stale && <span class="badge badge-stale">stale</span>}
                           {s.total_subagents > 0 && (
                             <span class="badge badge-subagents" title="Subagents">
                               {s.active_subagents > 0

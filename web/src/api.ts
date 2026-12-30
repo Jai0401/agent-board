@@ -10,6 +10,36 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
       return res.json();
     },
 
+    async ackSession(id: string): Promise<Session> {
+      const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}/ack`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to acknowledge session: ${res.status}`);
+      }
+      return res.json();
+    },
+
+    async removeSession(id: string): Promise<void> {
+      const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to remove session: ${res.status}`);
+      }
+    },
+
+    async clearDone(): Promise<string[]> {
+      const res = await fetch(`${baseUrl}/api/sessions/clear-done`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to clear done sessions: ${res.status}`);
+      }
+      const data = (await res.json()) as { ids?: string[] };
+      return data.ids ?? [];
+    },
+
     subscribe(handlers: BoardEventHandlers): () => void {
       const source = new EventSource(`${baseUrl}/api/events`);
 

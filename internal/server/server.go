@@ -94,8 +94,37 @@ func New(cfg Config) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/signals", s.handleSignal)
 	s.mux.HandleFunc("GET /api/sessions", s.handleListSessions)
+	s.mux.HandleFunc("POST /api/sessions/clear-done", s.handleClearDone)
+	s.mux.HandleFunc("POST /api/sessions/{id}/ack", s.handleAck)
+	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 	s.mux.Handle("/", ui.Handler())
+}
+
+// SweepStale transitions Working Sessions silent for >30m into stale Done.
+func (s *Server) SweepStale() ([]board.Session, error) {
+	sessions, err := s.store.ListSessions()
+	if err != nil {
+		return nil, err
+	}
+	now := s.clock.Now()
+	var updated []board.Session
+	for _, sess := range sessions {
+		if sess.State == board.StateWorking && now.Sub(sess.LastSignalAt) > board.StaleAfter {
+			sess.State = board.StateDone
+			sess.Stale = true
+			sess.ActiveTool = ""
+			sess.ToolStartedAt = nil
+			sess.StateChangedAt = now
+			saved, err := s.store.UpsertSession(sess)
+			if err != nil {
+				return updated, err
+			}
+			s.broker.publish("session_upserted", saved)
+			updated = append(updated, saved)
+		}
+	}
+	return updated, nil
 }
 
 // Handler returns the root http.Handler.
@@ -192,14 +221,80 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := s.store.ListSessions()
+	if _, err := s.SweepStale(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	all, err := s.store.ListSessions()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	now := s.clock.Now()
+	visible := make([]board.Session, 0, len(all))
+	for _, sess := range all {
+		if sess.State == board.StateDone && now.Sub(sess.StateChangedAt) > board.DoneVisibleFor {
+			continue
+		}
+		visible = append(visible, sess)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": sessions,
+		"sessions": visible,
 	})
+}
+
+func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cur, err := s.store.GetSession(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if cur == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	now := s.clock.Now()
+	cur.State = board.StateDone
+	cur.ActiveTool = ""
+	cur.ToolStartedAt = nil
+	cur.AcknowledgedAt = &now
+	cur.StateChangedAt = now
+	saved, err := s.store.UpsertSession(*cur)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.broker.publish("session_upserted", saved)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	deleted, err := s.store.DeleteSession(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if !deleted {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	s.broker.publish("session_removed", map[string]string{"id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "id": id})
+}
+
+func (s *Server) handleClearDone(w http.ResponseWriter, r *http.Request) {
+	ids, err := s.store.DeleteDoneSessions()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	s.broker.publish("board_cleared", map[string]any{"ids": ids})
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": len(ids), "ids": ids})
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

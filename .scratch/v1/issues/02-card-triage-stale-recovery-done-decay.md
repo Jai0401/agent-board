@@ -4,11 +4,11 @@
 
 **Blocked by:** 01: Walking Skeleton — Live Signal to 4-Column Board
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Clicking `✓` on a `Needs Review` or `Needs Input` Card invokes `POST /api/sessions/{id}/ack`, persists the Session as `Done`, and broadcasts the move over SSE.
-- [ ] Removing a Card invokes `DELETE /api/sessions/{id}`, deletes/hides the Card locally from Agent Board without touching Harness state, and broadcasts removal over SSE.
-- [ ] Sending a new active Signal for a `Done` or previously removed Session automatically revives its Card into `Working` and clears any stale marker.
-- [ ] Clicking "Clear Done" invokes `POST /api/sessions/clear-done` and removes all currently visible `Done` Cards from the Board.
-- [ ] Using an injected fake Clock on the Daemon HTTP+SSE seam, a `Working` Session with >30 minutes of silence automatically transitions to `Done` marked as stale, and a `Done` Session older than 24 hours is excluded from `GET /api/sessions`.
-- [ ] Daemon HTTP+SSE and Embedded Board UI tests verify all triage actions, revival, stale recovery, and 24-hour decay.
+- [x] Clicking `✓` on a `Needs Review` or `Needs Input` Card invokes `POST /api/sessions/{id}/ack`, persists the Session as `Done`, and broadcasts the move over SSE.
+- [x] Removing a Card invokes `DELETE /api/sessions/{id}`, deletes/hides the Card locally from Agent Board without touching Harness state, and broadcasts removal over SSE.
+- [x] Sending a new active Signal for a `Done` or previously removed Session automatically revives its Card into `Working` and clears any stale marker.
+- [x] Clicking "Clear Done" invokes `POST /api/sessions/clear-done` and removes all currently visible `Done` Cards from the Board.
+- [x] Using an injected fake Clock on the Daemon HTTP+SSE seam, a `Working` Session with >30 minutes of silence automatically transitions to `Done` marked as stale, and a `Done` Session older than 24 hours is excluded from `GET /api/sessions`.
+- [x] Daemon HTTP+SSE and Embedded Board UI tests verify all triage actions, revival, stale recovery, and 24-hour decay.

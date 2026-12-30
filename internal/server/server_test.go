@@ -326,3 +326,113 @@ func TestTicket01_SSEBroadcastsSessionUpserted(t *testing.T) {
 		t.Fatalf("timed out waiting for SSE session_upserted event")
 	}
 }
+
+func TestTicket02_AckRemoveClearDoneRevivalAndStaleDecay(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clk := newFakeClock(t0)
+	srv, _, _ := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Create a Needs Review session and acknowledge it
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "ack-1",
+		Title:             "Review PR",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "ack-1",
+		StopReason:        "NO_TOOL_CALL",
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/antigravity:ack-1/ack", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST ack: %v", err)
+	}
+	var acked board.Session
+	_ = json.NewDecoder(resp.Body).Decode(&acked)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || acked.State != board.StateDone || acked.AcknowledgedAt == nil {
+		t.Fatalf("expected acked done session, got status=%d %+v", resp.StatusCode, acked)
+	}
+
+	// Revive Done session via new active Signal
+	revived := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "ack-1",
+		Preview:           "Follow up",
+	})
+	if revived.State != board.StateWorking || revived.Stale || revived.AcknowledgedAt != nil {
+		t.Fatalf("expected revived working session, got %+v", revived)
+	}
+
+	// Remove session locally and verify revival works after removal
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/sessions/antigravity:ack-1", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE session: %v", err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on delete, got %d", delResp.StatusCode)
+	}
+	if all := getSessions(t, ts.URL); len(all) != 0 {
+		t.Fatalf("expected 0 sessions after delete, got %+v", all)
+	}
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "ack-1",
+	})
+	if all := getSessions(t, ts.URL); len(all) != 1 || all[0].State != board.StateWorking {
+		t.Fatalf("expected removed session revived into working, got %+v", all)
+	}
+
+	// Stale recovery after >30m silence in Working
+	clk.Advance(31 * time.Minute)
+	afterStale := getSessions(t, ts.URL)
+	if len(afterStale) != 1 || afterStale[0].State != board.StateDone || !afterStale[0].Stale {
+		t.Fatalf("expected stale done session after 31m, got %+v", afterStale)
+	}
+
+	// 24h Done auto-hide
+	clk.Advance(24*time.Hour + time.Minute)
+	if afterDecay := getSessions(t, ts.URL); len(afterDecay) != 0 {
+		t.Fatalf("expected done session hidden after 24h, got %+v", afterDecay)
+	}
+
+	// Clear Done removes visible Done cards while keeping Working cards
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "keep-working",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "clear-me",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionEnded,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "clear-me",
+	})
+	clearReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/clear-done", nil)
+	clearResp, err := http.DefaultClient.Do(clearReq)
+	if err != nil {
+		t.Fatalf("POST clear-done: %v", err)
+	}
+	clearResp.Body.Close()
+	if clearResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on clear-done, got %d", clearResp.StatusCode)
+	}
+	remaining := getSessions(t, ts.URL)
+	if len(remaining) != 1 || remaining[0].ID != "claude:keep-working" {
+		t.Fatalf("expected only keep-working after clear-done, got %+v", remaining)
+	}
+}
+
