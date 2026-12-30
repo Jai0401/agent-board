@@ -1,0 +1,328 @@
+package server_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/jaimingodhani/agent-board/internal/server"
+	"github.com/jaimingodhani/agent-board/internal/store"
+)
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(t time.Time) *fakeClock {
+	return &fakeClock{now: t.UTC()}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func newTestServer(t *testing.T, clock board.Clock) (*server.Server, *store.SQLiteStore, string) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "board.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	srv := server.New(server.Config{
+		Store: st,
+		Clock: clock,
+	})
+	return srv, st, dbPath
+}
+
+func postSignal(t *testing.T, baseURL string, sig board.Signal) board.Session {
+	t.Helper()
+	body, err := json.Marshal(sig)
+	if err != nil {
+		t.Fatalf("marshal signal: %v", err)
+	}
+	resp, err := http.Post(baseURL+"/api/signals", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST /api/signals: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var sess board.Session
+	if err := json.NewDecoder(resp.Body).Decode(&sess); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	return sess
+}
+
+func getSessions(t *testing.T, baseURL string) []board.Session {
+	t.Helper()
+	resp, err := http.Get(baseURL + "/api/sessions")
+	if err != nil {
+		t.Fatalf("GET /api/sessions: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var payload struct {
+		Sessions []board.Session `json:"sessions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	return payload.Sessions
+}
+
+func TestTicket01_SignalLifecyclePersistenceAndStrictNeedsInput(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clk := newFakeClock(t0)
+	srv, st, dbPath := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// session_started -> Working
+	sess := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		Workspace:         "/tmp/repos/alpha",
+		Title:             "Fix auth token refresh",
+	})
+	if sess.State != board.StateWorking {
+		t.Fatalf("expected working, got %s", sess.State)
+	}
+	if sess.WorkspaceName != "alpha" {
+		t.Fatalf("expected workspace_name alpha, got %q", sess.WorkspaceName)
+	}
+
+	// tool_started -> Working with active tool; staying silent 10 minutes must NOT promote to Needs Input (ADR 0002)
+	clk.Advance(10 * time.Second)
+	sess = postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalToolStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		ToolName:          "run_command",
+	})
+	if sess.State != board.StateWorking || sess.ActiveTool != "run_command" || sess.ToolStartedAt == nil {
+		t.Fatalf("expected working with run_command, got %+v", sess)
+	}
+	clk.Advance(10 * time.Minute)
+	sessions := getSessions(t, ts.URL)
+	if len(sessions) != 1 || sessions[0].State != board.StateWorking {
+		t.Fatalf("expected 1 working session after 10m tool run, got %+v", sessions)
+	}
+
+	// tool_finished clears tool, remains Working
+	sess = postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalToolFinished,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+	})
+	if sess.State != board.StateWorking || sess.ActiveTool != "" {
+		t.Fatalf("expected working with cleared tool, got %+v", sess)
+	}
+
+	// input_needed -> Needs Input
+	sess = postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalInputNeeded,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		Preview:           "Should I drop the legacy table?",
+	})
+	if sess.State != board.StateNeedsInput || sess.Preview != "Should I drop the legacy table?" {
+		t.Fatalf("expected needs_input with preview, got %+v", sess)
+	}
+
+	// turn_stopped (normal) -> Needs Review
+	sess = postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		StopReason:        "NO_TOOL_CALL",
+	})
+	if sess.State != board.StateNeedsReview {
+		t.Fatalf("expected needs_review, got %s", sess.State)
+	}
+
+	// Repeated turn on same session reuses Card (no duplicate)
+	sess2 := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		Title:             "Follow-up cleanup",
+	})
+	if sess2.ID != sess.ID || sess2.State != board.StateWorking {
+		t.Fatalf("expected same session %s in working, got %+v", sess.ID, sess2)
+	}
+	if all := getSessions(t, ts.URL); len(all) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(all))
+	}
+
+	// Stop ERROR -> Needs Input; Stop USER_CANCELED -> Done
+	if errSess := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		StopReason:        "ERROR",
+	}); errSess.State != board.StateNeedsInput {
+		t.Fatalf("expected ERROR stop to enter needs_input, got %s", errSess.State)
+	}
+	if cancelSess := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "conv-1",
+		StopReason:        "USER_CANCELED",
+	}); cancelSess.State != board.StateDone {
+		t.Fatalf("expected USER_CANCELED stop to enter done, got %s", cancelSess.State)
+	}
+
+	// Persistence across daemon reopen
+	_ = st.Close()
+	reopened, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer reopened.Close()
+	srv2 := server.New(server.Config{Store: reopened, Clock: clk})
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+	afterRestart := getSessions(t, ts2.URL)
+	if len(afterRestart) != 1 || afterRestart[0].ID != sess.ID {
+		t.Fatalf("expected persisted session after restart, got %+v", afterRestart)
+	}
+}
+
+func TestTicket01_SubagentRollupAndNoOrphans(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	srv, _, _ := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Orphan subagent without parent session creates no Card
+	body, _ := json.Marshal(board.Signal{
+		Type:              board.SignalSubagentStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "orphan",
+		ParentSessionID:   "orphan",
+		SubagentID:        "sub-0",
+	})
+	resp, err := http.Post(ts.URL+"/api/signals", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("post orphan subagent: %v", err)
+	}
+	resp.Body.Close()
+	if all := getSessions(t, ts.URL); len(all) != 0 {
+		t.Fatalf("expected no orphan cards, got %+v", all)
+	}
+
+	// Start parent session then two subagents
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "parent-1",
+		Workspace:         "/tmp/repos/beta",
+		Title:             "Refactor storage",
+	})
+	s1 := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSubagentStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "parent-1",
+		SubagentID:        "sub-1",
+		SubagentRole:      "research",
+	})
+	s2 := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSubagentStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "parent-1",
+		SubagentID:        "sub-2",
+		SubagentRole:      "tester",
+	})
+	if s1.ActiveSubagents != 1 || s2.ActiveSubagents != 2 || s2.TotalSubagents != 2 {
+		t.Fatalf("expected active=2 total=2, got %+v", s2)
+	}
+	s3 := postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSubagentFinished,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "parent-1",
+		SubagentID:        "sub-1",
+	})
+	if s3.ActiveSubagents != 1 || s3.TotalSubagents != 2 {
+		t.Fatalf("expected active=1 total=2 after stop, got %+v", s3)
+	}
+	if all := getSessions(t, ts.URL); len(all) != 1 {
+		t.Fatalf("expected exactly 1 card on board, got %d", len(all))
+	}
+}
+
+func TestTicket01_SSEBroadcastsSessionUpserted(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	srv, _, _ := newTestServer(t, clk)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	eventCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		var buf strings.Builder
+		for sc.Scan() {
+			line := sc.Text()
+			buf.WriteString(line + "\n")
+			if line == "" && strings.Contains(buf.String(), "session_upserted") {
+				eventCh <- buf.String()
+				return
+			}
+			if line == "" {
+				buf.Reset()
+			}
+		}
+	}()
+
+	// Small yield so subscription registers
+	time.Sleep(25 * time.Millisecond)
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessGeneric,
+		ExternalSessionID: "sse-1",
+		Workspace:         "/tmp/repos/gamma",
+		Title:             "Live SSE card",
+	})
+
+	select {
+	case ev := <-eventCh:
+		if !strings.Contains(ev, "generic:sse-1") {
+			t.Fatalf("unexpected SSE payload: %s", ev)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for SSE session_upserted event")
+	}
+}

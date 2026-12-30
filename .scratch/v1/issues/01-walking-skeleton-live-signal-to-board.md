@@ -4,12 +4,12 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Running `agent-board serve` binds strictly to `127.0.0.1` (default port `4242`) and serves the embedded minimal 4-column Board UI with zero runtime Node.js dependency.
-- [ ] Posting canonical Signals (`session_started`, `turn_started`, `tool_started`, `tool_finished`, `input_needed`, `turn_stopped`, `subagent_started`, `subagent_finished`, `session_ended`) to `POST /api/signals` transitions the Session's Attention State according to the spec and persists metadata in local SQLite across daemon restarts.
-- [ ] A long-running tool call between `tool_started` and `tool_finished` stays in `Working` with its tool name and live ticking elapsed timer, and never auto-promotes to `Needs Input`.
-- [ ] Repeated turns on the same `(harness, external_session_id)` update the existing Card rather than creating duplicate Cards.
-- [ ] Subagent Signals increment/decrement a rolled-up Subagent badge on the parent Session's Card without creating standalone Cards.
-- [ ] Connected Board browser tabs receive live SSE updates (`GET /api/events`) and move Cards across `Needs Input`, `Working`, `Needs Review`, and `Done` automatically, showing per-Column Card counts.
-- [ ] Establishes the Daemon HTTP+SSE test seam (real temp SQLite, external HTTP/SSE assertions) and the Embedded Board UI test seam (stubbed HTTP+SSE transport), with all tests passing.
+- [x] Running `agent-board serve` binds strictly to `127.0.0.1` (default port `4242`) and serves the embedded minimal 4-column Board UI with zero runtime Node.js dependency.
+- [x] Posting canonical Signals (`session_started`, `turn_started`, `tool_started`, `tool_finished`, `input_needed`, `turn_stopped`, `subagent_started`, `subagent_finished`, `session_ended`) to `POST /api/signals` transitions the Session's Attention State according to the spec and persists metadata in local SQLite across daemon restarts.
+- [x] A long-running tool call between `tool_started` and `tool_finished` stays in `Working` with its tool name and live ticking elapsed timer, and never auto-promotes to `Needs Input`.
+- [x] Repeated turns on the same `(harness, external_session_id)` update the existing Card rather than creating duplicate Cards.
+- [x] Subagent Signals increment/decrement a rolled-up Subagent badge on the parent Session's Card without creating standalone Cards.
+- [x] Connected Board browser tabs receive live SSE updates (`GET /api/events`) and move Cards across `Needs Input`, `Working`, `Needs Review`, and `Done` automatically, showing per-Column Card counts.
+- [x] Establishes the Daemon HTTP+SSE test seam (real temp SQLite, external HTTP/SSE assertions) and the Embedded Board UI test seam (stubbed HTTP+SSE transport), with all tests passing.
