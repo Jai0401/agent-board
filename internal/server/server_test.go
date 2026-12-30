@@ -718,6 +718,53 @@ func TestTicket09_OnDemandImportDiscoveryExclusionAndSelectiveCommit(t *testing.
 	}
 }
 
+func TestTicket09_ImportedOlderDoneSessionPersistsAcrossRefresh(t *testing.T) {
+	now := time.Now().UTC()
+	oldTime := now.Add(-48 * time.Hour)
+	clk := newFakeClock(now)
+
+	dbPath := filepath.Join(t.TempDir(), "board.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv := server.New(server.Config{Store: st, Clock: clk})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	body, _ := json.Marshal(map[string]any{
+		"sessions": []board.DiscoveredSession{
+			{
+				ID:                "antigravity:old-1",
+				Harness:           board.HarnessAntigravity,
+				ExternalSessionID: "old-1",
+				Title:             "Old imported session",
+				State:             board.StateDone,
+				Preview:           "Finished 2 days ago",
+				LastActivityAt:    oldTime,
+			},
+		},
+	})
+	resp, err := http.Post(ts.URL+"/api/import", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST import: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on import, got %d", resp.StatusCode)
+	}
+
+	// Simulate page refresh: GET /api/sessions must still return the manually imported session.
+	got := getSessions(t, ts.URL)
+	if len(got) != 1 || got[0].ID != "antigravity:old-1" {
+		t.Fatalf("expected imported session to stay visible on refresh, got %+v", got)
+	}
+	if got[0].LastSignalAt.After(oldTime.Add(time.Second)) {
+		t.Fatalf("expected historical LastSignalAt preserved, got %v (want ~%v)", got[0].LastSignalAt, oldTime)
+	}
+}
+
 type spyMessenger struct {
 	calls  []board.MessageTarget
 	result board.MessageResult

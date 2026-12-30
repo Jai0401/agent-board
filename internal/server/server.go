@@ -581,7 +581,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			State:             state,
 			Preview:           board.TruncateRunes(c.Preview, board.MaxPreviewRunes),
 			TranscriptPath:    strings.TrimSpace(c.TranscriptPath),
-			StateChangedAt:    lastAct,
+			StateChangedAt:    now,
 			LastSignalAt:      lastAct,
 			CreatedAt:         lastAct,
 		}
