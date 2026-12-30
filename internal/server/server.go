@@ -323,8 +323,16 @@ func (s *Server) handlePeek(w http.ResponseWriter, r *http.Request) {
 	} else {
 		transcript = board.PeekTranscript{Available: false, Note: "Transcript preview is unavailable for this Harness."}
 	}
+	outSess := *sess
+	if outSess.Workspace == "" && transcript.Workspace != "" {
+		outSess.Workspace = transcript.Workspace
+		outSess.WorkspaceName = board.DeriveWorkspaceName(transcript.Workspace)
+	}
+	if outSess.Model == "" && transcript.Model != "" {
+		outSess.Model = transcript.Model
+	}
 	writeJSON(w, http.StatusOK, board.PeekResponse{
-		Session:    *sess,
+		Session:    outSess,
 		Subagents:  subagents,
 		Transcript: transcript,
 	})
@@ -494,14 +502,21 @@ func (s *Server) handleClearDone(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDiscoverImport(w http.ResponseWriter, r *http.Request) {
-	hours := 72
-	if q := strings.TrimSpace(r.URL.Query().Get("hours")); q != "" {
-		if parsed, err := strconv.Atoi(q); err == nil && parsed > 0 && parsed <= 720 {
+	hours := 168
+	now := s.clock.Now()
+	var since time.Time
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hours")))
+	switch q {
+	case "":
+		since = now.Add(-time.Duration(hours) * time.Hour)
+	case "0", "all":
+		// Zero time means scan all available local sessions.
+	default:
+		if parsed, err := strconv.Atoi(q); err == nil && parsed > 0 && parsed <= 8760 {
 			hours = parsed
 		}
+		since = now.Add(-time.Duration(hours) * time.Hour)
 	}
-	now := s.clock.Now()
-	since := now.Add(-time.Duration(hours) * time.Hour)
 	existing, err := s.store.ListSessions()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -581,6 +596,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			State:             state,
 			Preview:           board.TruncateRunes(c.Preview, board.MaxPreviewRunes),
 			TranscriptPath:    strings.TrimSpace(c.TranscriptPath),
+			Model:             strings.TrimSpace(c.Model),
 			StateChangedAt:    now,
 			LastSignalAt:      lastAct,
 			CreatedAt:         lastAct,

@@ -116,55 +116,150 @@ func cleanAntigravityUserInput(raw string) string {
 }
 
 type antigravityTranscriptLine struct {
-	Type    string `json:"type"`
-	Content string `json:"content"`
+	StepIndex    int    `json:"step_index"`
+	Source       string `json:"source"`
+	Type         string `json:"type"`
+	CreatedAt    string `json:"created_at"`
+	Model        string `json:"model"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	Content      string `json:"content"`
+	ToolCalls    []struct {
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	} `json:"tool_calls"`
 }
 
-func (AntigravityAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
-	headLines, tailLines, ok, note := readBoundedJSONL(transcriptPath, peekHeadBytes, peekTailBytes)
+func (AntigravityAdapter) parseTranscript(transcriptPath string) (peek board.PeekTranscript, isTopLevel bool) {
+	var (
+		messages       []board.TranscriptMessage
+		pendingTools   []string
+		editedFiles    []string
+		readFiles      []string
+		allPaths       []string
+		toolCounts     = make(map[string]int)
+		model          string
+		userTurns      int
+		assistantTurns int
+		toolCallCount  int
+		inputTokens    int64
+		outputTokens   int64
+		initialPrompt  string
+		lastAssistant  string
+	)
+
+	ok, note := streamJSONL(transcriptPath, func(line []byte) {
+		var entry antigravityTranscriptLine
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return
+		}
+		if entry.Model != "" {
+			model = entry.Model
+		}
+		inputTokens += entry.InputTokens
+		outputTokens += entry.OutputTokens
+
+		switch entry.Type {
+		case "USER_INPUT":
+			// Subagent conversations start with SYSTEM_MESSAGE and have no USER_EXPLICIT input.
+			if entry.Source == "USER_EXPLICIT" || entry.Source == "" {
+				isTopLevel = true
+			}
+			text := cleanAntigravityUserInput(entry.Content)
+			if text == "" {
+				return
+			}
+			userTurns++
+			if initialPrompt == "" {
+				initialPrompt = clipSnippet(text)
+			}
+			pendingTools = nil
+			messages = append(messages, board.TranscriptMessage{
+				Role:      "user",
+				Content:   text,
+				Timestamp: entry.CreatedAt,
+			})
+
+		case "PLANNER_RESPONSE":
+			for _, tc := range entry.ToolCalls {
+				if tc.Name == "" {
+					continue
+				}
+				toolCounts[tc.Name]++
+				toolCallCount++
+				pendingTools = append(pendingTools, tc.Name)
+				if p := unquoteArgPath(tc.Args["Path"]); p != "" {
+					allPaths = append(allPaths, p)
+					if tc.Name == "edit_file" || tc.Name == "write_file" {
+						editedFiles = append(editedFiles, p)
+					} else {
+						readFiles = append(readFiles, p)
+					}
+				}
+			}
+			text := strings.TrimSpace(entry.Content)
+			if text != "" {
+				assistantTurns++
+				lastAssistant = clipSnippet(text)
+				messages = append(messages, board.TranscriptMessage{
+					Role:      "assistant",
+					Content:   text,
+					Timestamp: entry.CreatedAt,
+					Model:     entry.Model,
+					Tools:     uniqueStrings(pendingTools),
+				})
+				pendingTools = nil
+			}
+		}
+	})
+
 	if !ok {
-		return board.PeekTranscript{Available: false, Note: note}, nil
+		return board.PeekTranscript{Available: false, Note: note}, false
 	}
 
-	var initialPrompt string
-	for _, line := range headLines {
-		var entry antigravityTranscriptLine
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
-		}
-		if entry.Type == "USER_INPUT" && strings.TrimSpace(entry.Content) != "" {
-			initialPrompt = clipSnippet(cleanAntigravityUserInput(entry.Content))
-			if initialPrompt != "" {
-				break
-			}
-		}
+	if len(pendingTools) > 0 {
+		messages = append(messages, board.TranscriptMessage{
+			Role:    "assistant",
+			Content: "Ran tools.",
+			Model:   model,
+			Tools:   uniqueStrings(pendingTools),
+		})
 	}
 
-	var lastAssistant string
-	for i := len(tailLines) - 1; i >= 0; i-- {
-		var entry antigravityTranscriptLine
-		if err := json.Unmarshal([]byte(tailLines[i]), &entry); err != nil {
-			continue
-		}
-		if entry.Type == "PLANNER_RESPONSE" && strings.TrimSpace(entry.Content) != "" {
-			lastAssistant = clipSnippet(entry.Content)
-			if lastAssistant != "" {
-				break
-			}
-		}
-	}
-
-	if initialPrompt == "" && lastAssistant == "" {
+	if initialPrompt == "" && lastAssistant == "" && len(messages) == 0 {
 		return board.PeekTranscript{
 			Available: false,
 			Note:      "No readable prompt or response found in transcript.",
-		}, nil
+		}, isTopLevel
 	}
+
+	capped, truncated := capMessages(messages, maxTrailMessages)
+	ws := inferWorkspaceFromPaths(editedFiles)
+	if ws == "" {
+		ws = inferWorkspaceFromPaths(allPaths)
+	}
+
 	return board.PeekTranscript{
 		Available:            true,
 		InitialPrompt:        initialPrompt,
 		LastAssistantMessage: lastAssistant,
-	}, nil
+		Model:                model,
+		Workspace:            ws,
+		UserTurns:            userTurns,
+		AssistantTurns:       assistantTurns,
+		ToolCallCount:        toolCallCount,
+		InputTokens:          inputTokens,
+		OutputTokens:         outputTokens,
+		FilesTouched:         dedupeFiles(editedFiles, readFiles, maxFilesTouched),
+		Tools:                topTools(toolCounts, maxTopTools),
+		Messages:             capped,
+		Truncated:            truncated,
+	}, isTopLevel
+}
+
+func (a AntigravityAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
+	peek, _ := a.parseTranscript(transcriptPath)
+	return peek, nil
 }
 
 func (a AntigravityAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.DiscoveredSession, error) {
@@ -176,7 +271,10 @@ func (a AntigravityAdapter) DiscoverRecent(homeDir string, since time.Time) ([]b
 	out := make([]board.DiscoveredSession, 0)
 	for _, path := range matches {
 		info, err := os.Stat(path)
-		if err != nil || info.ModTime().Before(since) {
+		if err != nil {
+			continue
+		}
+		if !since.IsZero() && info.ModTime().Before(since) {
 			continue
 		}
 		// Path shape: .../.gemini/antigravity/brain/<conversationID>/.system_generated/logs/transcript.jsonl
@@ -185,11 +283,15 @@ func (a AntigravityAdapter) DiscoverRecent(homeDir string, since time.Time) ([]b
 		if convID == "" || convID == "." || convID == "brain" {
 			continue
 		}
-		peek, _ := a.ReadPeek(path)
+		peek, isTopLevel := a.parseTranscript(path)
+		// Filter out internal subagent conversations that never received a USER_EXPLICIT input.
+		if !isTopLevel || !peek.Available {
+			continue
+		}
 		out = append(out, newDiscoveredSession(
 			board.HarnessAntigravity,
 			convID,
-			"",
+			peek.Workspace,
 			path,
 			info.ModTime(),
 			peek,

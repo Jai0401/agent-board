@@ -34,6 +34,29 @@ const STATE_LABELS: Record<AttentionState, string> = {
   done: 'Done',
 };
 
+const IMPORT_WINDOWS: { hours: number; label: string }[] = [
+  { hours: 24, label: '24h' },
+  { hours: 72, label: '3d' },
+  { hours: 168, label: '7d' },
+  { hours: 720, label: '30d' },
+  { hours: 0, label: 'All' },
+];
+
+function formatTokens(inTok?: number, outTok?: number): string {
+  const total = (inTok ?? 0) + (outTok ?? 0);
+  if (total <= 0) return '—';
+  if (total < 1000) return String(total);
+  if (total < 1_000_000) return `${(total / 1000).toFixed(1)}k`;
+  return `${(total / 1_000_000).toFixed(2)}m`;
+}
+
+function formatMsgTime(iso?: string): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '';
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 export interface AppProps {
   transport: BoardTransport;
 }
@@ -50,15 +73,19 @@ export function App({ transport }: AppProps) {
   const [peekLoading, setPeekLoading] = useState(false);
   const [peekError, setPeekError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'history'>('overview');
   const [focusNotice, setFocusNotice] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replySending, setReplySending] = useState(false);
   const [replyNote, setReplyNote] = useState<{ text: string; isError: boolean } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importHours, setImportHours] = useState<number>(168);
+  const [importSearch, setImportSearch] = useState('');
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<DiscoveredSession[]>([]);
   const [selectedImports, setSelectedImports] = useState<string[]>([]);
+  const historyEndRef = useRef<HTMLDivElement | null>(null);
   const prevStatesRef = useRef<Map<string, AttentionState>>(new Map());
   const notifPrefsRef = useRef<NotificationPrefs>(notifPrefs);
   notifPrefsRef.current = notifPrefs;
@@ -222,6 +249,7 @@ export function App({ transport }: AppProps) {
     setReplyText('');
     setReplyNote(null);
     setFocusNotice(null);
+    setDrawerTab('overview');
     if (!selectedId) {
       setPeek(null);
       setPeekError(null);
@@ -342,13 +370,13 @@ export function App({ transport }: AppProps) {
     }
   }
 
-  async function openImportPicker() {
-    setImportOpen(true);
+  async function loadImportCandidates(hours: number) {
+    setImportHours(hours);
     setImportLoading(true);
     setImportError(null);
     setSelectedImports([]);
     try {
-      const found = await transport.discoverImports();
+      const found = await transport.discoverImports(hours);
       setCandidates(found);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Unable to discover sessions');
@@ -357,6 +385,23 @@ export function App({ transport }: AppProps) {
       setImportLoading(false);
     }
   }
+
+  async function openImportPicker() {
+    setImportOpen(true);
+    setImportSearch('');
+    await loadImportCandidates(importHours);
+  }
+
+  const visibleCandidates = useMemo(() => {
+    const q = importSearch.trim().toLowerCase();
+    if (!q) return candidates;
+    return candidates.filter((c) =>
+      [c.title, c.preview, c.workspace_name, c.harness, c.model ?? '', c.external_session_id]
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [candidates, importSearch]);
 
   async function commitImport() {
     const chosen = candidates.filter((c) => selectedImports.includes(c.id));
@@ -651,6 +696,14 @@ export function App({ transport }: AppProps) {
                   <span class="badge badge-state" data-state={selectedSession.state}>
                     {STATE_LABELS[selectedSession.state]}
                   </span>
+                  {(selectedSession.model || peek?.transcript.model) && (
+                    <>
+                      <span class="meta-sep">·</span>
+                      <span class="badge badge-workspace">
+                        {selectedSession.model || peek?.transcript.model}
+                      </span>
+                    </>
+                  )}
                   {selectedSession.stale && (
                     <>
                       <span class="meta-sep">·</span>
@@ -669,141 +722,336 @@ export function App({ transport }: AppProps) {
               </button>
             </div>
 
+            <div class="drawer-tabs" role="tablist" aria-label="Peek views">
+              <div class="drawer-tab-group">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'overview'}
+                  class={`drawer-tab${drawerTab === 'overview' ? ' active' : ''}`}
+                  onClick={() => setDrawerTab('overview')}
+                >
+                  Overview
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'history'}
+                  class={`drawer-tab${drawerTab === 'history' ? ' active' : ''}`}
+                  onClick={() => setDrawerTab('history')}
+                >
+                  History ({peek?.transcript.messages?.length ?? 0})
+                </button>
+              </div>
+              <span class="header-meta">
+                {formatElapsed(selectedSession.last_signal_at, nowMs)} ago
+              </span>
+            </div>
+
             <div class="drawer-body">
               {focusNotice && (
                 <div class="drawer-notice" role="status">
                   {focusNotice}
                 </div>
               )}
-              {selectedSession.active_tool && selectedSession.state === 'working' && (
-                <div class="drawer-section">
-                  <span class="drawer-label">Active Tool</span>
-                  <div class="mono-row tool-row">
-                    <span>{selectedSession.active_tool}</span>
-                    <span>
-                      {formatElapsed(selectedSession.tool_started_at ?? selectedSession.state_changed_at, nowMs)}
-                    </span>
-                  </div>
-                </div>
-              )}
 
-              <div class="drawer-section">
-                <span class="drawer-label">
-                  {selectedSession.harness === 'claude' ? 'Reply to Claude Code Session' : 'Direct Reply'}
-                </span>
-                {selectedSession.harness === 'claude' ? (
-                  <>
-                    <form class="reply-form" onSubmit={handleSendMessage}>
-                      <textarea
-                        class="reply-input"
-                        aria-label="Message text"
-                        placeholder="Send a follow-up prompt to this session..."
-                        value={replyText}
-                        disabled={replySending}
-                        onInput={(e) => setReplyText((e.target as HTMLTextAreaElement).value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            void handleSendMessage(e);
-                          }
-                        }}
-                      />
-                      <div class="reply-row">
-                        <span class="reply-hint">Runs claude --resume &lt;id&gt; -p</span>
-                        <button
-                          type="submit"
-                          class="btn btn-primary"
-                          disabled={replySending || replyText.trim() === ''}
-                        >
-                          {replySending ? 'Sending…' : 'Send'}
-                        </button>
+              {drawerTab === 'overview' ? (
+                <>
+                  {peek?.transcript.available && (
+                    <div class="stats-strip">
+                      <div class="stat-cell">
+                        <span class="stat-value">
+                          {peek.transcript.user_turns ?? 0}
+                        </span>
+                        <span class="stat-label">Turns</span>
                       </div>
-                    </form>
-                    {replyNote && (
-                      <div class={replyNote.isError ? 'drawer-notice' : 'drawer-info'} role="status">
-                        {replyNote.text}
+                      <div class="stat-cell">
+                        <span class="stat-value">
+                          {peek.transcript.tool_call_count ?? 0}
+                        </span>
+                        <span class="stat-label">Tools</span>
+                      </div>
+                      <div class="stat-cell">
+                        <span class="stat-value">
+                          {peek.transcript.files_touched?.length ?? 0}
+                        </span>
+                        <span class="stat-label">Files</span>
+                      </div>
+                      <div class="stat-cell">
+                        <span class="stat-value">
+                          {formatTokens(peek.transcript.input_tokens, peek.transcript.output_tokens)}
+                        </span>
+                        <span class="stat-label">Tokens</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedSession.active_tool && selectedSession.state === 'working' && (
+                    <div class="drawer-section">
+                      <span class="drawer-label">Active Tool</span>
+                      <div class="mono-row tool-row">
+                        <span>{selectedSession.active_tool}</span>
+                        <span>
+                          {formatElapsed(selectedSession.tool_started_at ?? selectedSession.state_changed_at, nowMs)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div class="drawer-section">
+                    <span class="drawer-label">
+                      {selectedSession.harness === 'claude' ? 'Reply to Claude Code Session' : 'Direct Reply'}
+                    </span>
+                    {selectedSession.harness === 'claude' ? (
+                      <>
+                        <form class="reply-form" onSubmit={handleSendMessage}>
+                          <textarea
+                            class="reply-input"
+                            aria-label="Message text"
+                            placeholder="Send a follow-up prompt to this session..."
+                            value={replyText}
+                            disabled={replySending}
+                            onInput={(e) => setReplyText((e.target as HTMLTextAreaElement).value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void handleSendMessage(e);
+                              }
+                            }}
+                          />
+                          <div class="reply-row">
+                            <span class="reply-hint">Runs claude --resume &lt;id&gt; -p</span>
+                            <button
+                              type="submit"
+                              class="btn btn-primary"
+                              disabled={replySending || replyText.trim() === ''}
+                            >
+                              {replySending ? 'Sending…' : 'Send'}
+                            </button>
+                          </div>
+                        </form>
+                        {replyNote && (
+                          <div class={replyNote.isError ? 'drawer-notice' : 'drawer-info'} role="status">
+                            {replyNote.text}
+                          </div>
+                        )}
+                      </>
+                    ) : selectedSession.harness === 'antigravity' ? (
+                      <>
+                        <div class="drawer-text muted">
+                          Antigravity has no external API to reply inside an existing conversation — use Open in Harness ↗ to reply directly.
+                        </div>
+                        <a
+                          class="handoff-link"
+                          href={`antigravity://open?prompt=${encodeURIComponent(
+                            `Continue previous Antigravity session "${selectedSession.title}" (${selectedSession.external_session_id}): `,
+                          )}`}
+                        >
+                          Continue in new Antigravity chat ↗
+                        </a>
+                      </>
+                    ) : (
+                      <div class="drawer-text muted">
+                        Direct messaging is unavailable for this Harness.
                       </div>
                     )}
-                  </>
-                ) : (
-                  <div class="drawer-text muted">
-                    {selectedSession.harness === 'antigravity'
-                      ? 'Antigravity has no external API to reply inside an existing conversation — use Open in Harness ↗ to reply directly.'
-                      : 'Direct messaging is unavailable for this Harness.'}
                   </div>
-                )}
-              </div>
 
-              <div class="drawer-section">
-                <span class="drawer-label">Workspace</span>
-                <div class="mono-row">
-                  <span class="mono-value">{selectedSession.workspace || 'Unknown'}</span>
-                  {selectedSession.workspace && (
+                  <div class="drawer-section">
+                    <span class="drawer-label">Transcript Context</span>
+                    {peekLoading ? (
+                      <div class="drawer-text muted">Reading transcript…</div>
+                    ) : peekError ? (
+                      <div class="drawer-text muted">{peekError}</div>
+                    ) : peek && peek.transcript.available ? (
+                      <>
+                        {peek.transcript.last_assistant_message && (
+                          <div class="drawer-subsection">
+                            <div class="drawer-section-head">
+                              <span class="drawer-label">Last Assistant Response</span>
+                              <button
+                                type="button"
+                                class="copy-link"
+                                onClick={() => copyText('last_msg', peek.transcript.last_assistant_message ?? '')}
+                              >
+                                {copiedField === 'last_msg' ? 'Copied!' : 'Copy'}
+                              </button>
+                            </div>
+                            <div class="drawer-text">{peek.transcript.last_assistant_message}</div>
+                          </div>
+                        )}
+                        {peek.transcript.initial_prompt && (
+                          <div class="drawer-subsection">
+                            <div class="drawer-section-head">
+                              <span class="drawer-label">Initial Prompt</span>
+                              <button
+                                type="button"
+                                class="copy-link"
+                                onClick={() => copyText('init_prompt', peek.transcript.initial_prompt ?? '')}
+                              >
+                                {copiedField === 'init_prompt' ? 'Copied!' : 'Copy'}
+                              </button>
+                            </div>
+                            <div class="drawer-text">{peek.transcript.initial_prompt}</div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div class="drawer-text muted">
+                        {peek?.transcript.note || 'Transcript preview unavailable.'}
+                      </div>
+                    )}
+                  </div>
+
+                  {peek?.transcript.files_touched && peek.transcript.files_touched.length > 0 && (
+                    <div class="drawer-section">
+                      <span class="drawer-label">
+                        Files Touched ({peek.transcript.files_touched.length})
+                      </span>
+                      <div class="files-list">
+                        {peek.transcript.files_touched.map((filePath) => (
+                          <div class="file-row" key={filePath}>
+                            <span class="mono-value" title={filePath}>
+                              {filePath}
+                            </span>
+                            <button
+                              type="button"
+                              class="copy-link"
+                              onClick={() => copyText(`file:${filePath}`, filePath)}
+                            >
+                              {copiedField === `file:${filePath}` ? 'Copied!' : 'Copy'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {peek?.transcript.tools && peek.transcript.tools.length > 0 && (
+                    <div class="drawer-section">
+                      <span class="drawer-label">Tools Used</span>
+                      <div class="tools-inline">
+                        {peek.transcript.tools.map((t) => (
+                          <span key={t.name}>
+                            {t.name} <span class="tool-count">×{t.count}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div class="drawer-section">
+                    <span class="drawer-label">Workspace</span>
+                    <div class="mono-row">
+                      <span class="mono-value">{selectedSession.workspace || 'Unknown'}</span>
+                      {selectedSession.workspace && (
+                        <button
+                          type="button"
+                          class="btn"
+                          onClick={() => copyText('workspace', selectedSession.workspace)}
+                        >
+                          {copiedField === 'workspace' ? 'Copied!' : 'Copy'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div class="drawer-section">
+                    <span class="drawer-label">Session ID</span>
+                    <div class="mono-row">
+                      <span class="mono-value">{selectedSession.external_session_id}</span>
+                      <button
+                        type="button"
+                        class="btn"
+                        onClick={() => copyText('session_id', selectedSession.external_session_id)}
+                      >
+                        {copiedField === 'session_id' ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {peek && peek.subagents.length > 0 && (
+                    <div class="drawer-section">
+                      <span class="drawer-label">Subagents ({peek.subagents.length})</span>
+                      <div class="subagent-list">
+                        {peek.subagents.map((sa) => (
+                          <div class="subagent-row" key={sa.subagent_id}>
+                            <span>{sa.role || sa.subagent_id}</span>
+                            <span>{sa.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div class="history-bar">
+                    <span>
+                      {peekLoading
+                        ? 'Loading chat history…'
+                        : `${peek?.transcript.messages?.length ?? 0} messages${peek?.transcript.truncated ? ' (latest 200)' : ''}`}
+                    </span>
                     <button
                       type="button"
-                      class="btn"
-                      onClick={() => copyText('workspace', selectedSession.workspace)}
+                      class="copy-link"
+                      onClick={() => historyEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
                     >
-                      {copiedField === 'workspace' ? 'Copied!' : 'Copy'}
+                      Jump to latest ↓
                     </button>
+                  </div>
+                  {peekLoading ? (
+                    <div class="empty-column">Streaming transcript…</div>
+                  ) : !peek?.transcript.messages || peek.transcript.messages.length === 0 ? (
+                    <div class="empty-column">
+                      {peek?.transcript.note || 'No chat messages recorded in transcript.'}
+                    </div>
+                  ) : (
+                    <div class="history-list">
+                      {peek.transcript.messages.map((msg, idx) => (
+                        <article
+                          class="history-msg"
+                          data-role={msg.role}
+                          data-harness={selectedSession.harness}
+                          key={`${idx}-${msg.timestamp ?? ''}`}
+                        >
+                          <div class="history-meta">
+                            <div class="history-role-group">
+                              <span
+                                class="history-role"
+                                data-role={msg.role}
+                                data-harness={selectedSession.harness}
+                              >
+                                {msg.role === 'user' ? 'User' : selectedSession.harness}
+                              </span>
+                              {msg.model && <span>{msg.model}</span>}
+                              {msg.timestamp && <span>{formatMsgTime(msg.timestamp)}</span>}
+                            </div>
+                            <button
+                              type="button"
+                              class="copy-link"
+                              onClick={() => copyText(`msg:${idx}`, msg.content)}
+                            >
+                              {copiedField === `msg:${idx}` ? 'Copied!' : 'Copy'}
+                            </button>
+                          </div>
+                          <div class="history-content">{msg.content}</div>
+                          {msg.tools && msg.tools.length > 0 && (
+                            <div class="history-tools">
+                              {msg.tools.map((toolName, ti) => (
+                                <span key={`${toolName}-${ti}`}>
+                                  {ti > 0 ? '· ' : ''}
+                                  {toolName}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </article>
+                      ))}
+                      <div ref={historyEndRef} />
+                    </div>
                   )}
-                </div>
-              </div>
-
-              <div class="drawer-section">
-                <span class="drawer-label">Session ID</span>
-                <div class="mono-row">
-                  <span class="mono-value">{selectedSession.external_session_id}</span>
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={() => copyText('session_id', selectedSession.external_session_id)}
-                  >
-                    {copiedField === 'session_id' ? 'Copied!' : 'Copy'}
-                  </button>
-                </div>
-              </div>
-
-              <div class="drawer-section">
-                <span class="drawer-label">Transcript Context</span>
-                {peekLoading ? (
-                  <div class="drawer-text muted">Reading transcript…</div>
-                ) : peekError ? (
-                  <div class="drawer-text muted">{peekError}</div>
-                ) : peek && peek.transcript.available ? (
-                  <>
-                    {peek.transcript.initial_prompt && (
-                      <div class="drawer-subsection">
-                        <span class="drawer-label">Initial Prompt</span>
-                        <div class="drawer-text">{peek.transcript.initial_prompt}</div>
-                      </div>
-                    )}
-                    {peek.transcript.last_assistant_message && (
-                      <div class="drawer-subsection">
-                        <span class="drawer-label">Last Assistant Response</span>
-                        <div class="drawer-text">{peek.transcript.last_assistant_message}</div>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div class="drawer-text muted">
-                    {peek?.transcript.note || 'Transcript preview unavailable.'}
-                  </div>
-                )}
-              </div>
-
-              {peek && peek.subagents.length > 0 && (
-                <div class="drawer-section">
-                  <span class="drawer-label">Subagents ({peek.subagents.length})</span>
-                  <div class="subagent-list">
-                    {peek.subagents.map((sa) => (
-                      <div class="subagent-row" key={sa.subagent_id}>
-                        <span>{sa.role || sa.subagent_id}</span>
-                        <span>{sa.status}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                </>
               )}
             </div>
 
@@ -860,20 +1108,45 @@ export function App({ transport }: AppProps) {
                 ×
               </button>
             </div>
+            <div class="import-toolbar">
+              <div class="drawer-tab-group">
+                {IMPORT_WINDOWS.map((w) => (
+                  <button
+                    type="button"
+                    key={w.hours}
+                    class={`drawer-tab${importHours === w.hours ? ' active' : ''}`}
+                    onClick={() => void loadImportCandidates(w.hours)}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+              <span class="header-meta">{visibleCandidates.length} found</span>
+            </div>
+            <div class="import-search-row">
+              <input
+                type="search"
+                class="import-search"
+                aria-label="Filter import sessions"
+                placeholder="Filter by title, workspace, model, or preview…"
+                value={importSearch}
+                onInput={(e) => setImportSearch((e.target as HTMLInputElement).value)}
+              />
+            </div>
             <div class="drawer-body">
               {importLoading ? (
-                <div class="drawer-text muted">Scanning recent local sessions…</div>
+                <div class="empty-column">Scanning local sessions…</div>
               ) : importError ? (
                 <div class="drawer-notice">{importError}</div>
-              ) : candidates.length === 0 ? (
-                <div class="empty-column">No new recent sessions found.</div>
+              ) : visibleCandidates.length === 0 ? (
+                <div class="empty-column">No matching sessions found.</div>
               ) : (
                 <>
                   <div class="import-controls">
                     <button
                       type="button"
                       class="pill"
-                      onClick={() => setSelectedImports(candidates.map((c) => c.id))}
+                      onClick={() => setSelectedImports(visibleCandidates.map((c) => c.id))}
                     >
                       Select All
                     </button>
@@ -886,7 +1159,7 @@ export function App({ transport }: AppProps) {
                     </button>
                   </div>
                   <div class="import-list">
-                    {candidates.map((c) => {
+                    {visibleCandidates.map((c) => {
                       const checked = selectedImports.includes(c.id);
                       return (
                         <label class="import-row" key={c.id}>
@@ -897,6 +1170,7 @@ export function App({ transport }: AppProps) {
                           />
                           <div class="import-info">
                             <div class="import-title">{c.title}</div>
+                            {c.preview && <div class="import-preview">{c.preview}</div>}
                             <div class="card-meta-row">
                               <span class="badge badge-harness" data-harness={c.harness}>
                                 {c.harness}
@@ -907,10 +1181,24 @@ export function App({ transport }: AppProps) {
                                   <span class="badge badge-workspace">{c.workspace_name}</span>
                                 </>
                               )}
+                              {Boolean(c.turn_count) && (
+                                <>
+                                  <span class="meta-sep">·</span>
+                                  <span class="badge badge-workspace">{c.turn_count} turns</span>
+                                </>
+                              )}
+                              {c.model && (
+                                <>
+                                  <span class="meta-sep">·</span>
+                                  <span class="badge badge-workspace">{c.model}</span>
+                                </>
+                              )}
                               <span class="meta-sep">·</span>
                               <span class="badge badge-state" data-state={c.state}>
                                 {STATE_LABELS[c.state]}
                               </span>
+                              <span class="meta-sep">·</span>
+                              <span class="header-meta">{formatElapsed(c.last_activity_at, nowMs)} ago</span>
                             </div>
                           </div>
                         </label>

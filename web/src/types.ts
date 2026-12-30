@@ -38,10 +38,34 @@ export interface Subagent {
   finished_at?: string;
 }
 
+export interface ToolCount {
+  name: string;
+  count: number;
+}
+
+export interface TranscriptMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp?: string;
+  model?: string;
+  tools?: string[];
+}
+
 export interface PeekTranscript {
   available: boolean;
   initial_prompt?: string;
   last_assistant_message?: string;
+  model?: string;
+  workspace?: string;
+  user_turns?: number;
+  assistant_turns?: number;
+  tool_call_count?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  files_touched?: string[];
+  tools?: ToolCount[];
+  messages?: TranscriptMessage[];
+  truncated?: boolean;
   note?: string;
 }
 
@@ -76,6 +100,8 @@ export interface DiscoveredSession {
   title: string;
   state: AttentionState;
   preview: string;
+  model?: string;
+  turn_count?: number;
   transcript_path: string;
   last_activity_at: string;
 }
@@ -91,7 +117,7 @@ export interface BoardTransport {
   peekSession(id: string): Promise<PeekResponse>;
   focusSession(id: string): Promise<FocusResult>;
   sendMessage(id: string, message: string): Promise<MessageResult>;
-  discoverImports(): Promise<DiscoveredSession[]>;
+  discoverImports(hours?: number): Promise<DiscoveredSession[]>;
   importSessions(sessions: DiscoveredSession[]): Promise<Session[]>;
   ackSession(id: string): Promise<Session>;
   removeSession(id: string): Promise<void>;

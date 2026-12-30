@@ -49,8 +49,8 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
       return res.json();
     },
 
-    async discoverImports(): Promise<DiscoveredSession[]> {
-      const res = await fetch(`${baseUrl}/api/import/discover`);
+    async discoverImports(hours = 168): Promise<DiscoveredSession[]> {
+      const res = await fetch(`${baseUrl}/api/import/discover?hours=${encodeURIComponent(String(hours))}`);
       if (!res.ok) {
         throw new Error(`Failed to discover sessions: ${res.status}`);
       }

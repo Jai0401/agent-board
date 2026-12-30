@@ -299,6 +299,17 @@ describe('Board UI — Ticket 01 & 02', () => {
           available: true,
           initial_prompt: 'Please add Redis caching',
           last_assistant_message: 'Implemented cache wrapper with tests.',
+          model: 'gemini-neon-high',
+          user_turns: 2,
+          tool_call_count: 3,
+          input_tokens: 1200,
+          output_tokens: 300,
+          files_touched: ['/Users/dev/project-x/cache.go'],
+          tools: [{ name: 'edit_file', count: 2 }, { name: 'run_command', count: 1 }],
+          messages: [
+            { role: 'user', content: 'Please add Redis caching', timestamp: '2026-12-30T10:00:00Z' },
+            { role: 'assistant', content: 'Implemented cache wrapper with tests.', timestamp: '2026-12-30T10:01:00Z', model: 'gemini-neon-high', tools: ['edit_file', 'run_command'] },
+          ],
         },
       },
     });
@@ -314,12 +325,21 @@ describe('Board UI — Ticket 01 & 02', () => {
     expect(within(dialog).getByText(/no external API to reply inside an existing conversation/i)).toBeTruthy();
     expect(await within(dialog).findByText('Please add Redis caching')).toBeTruthy();
     expect(within(dialog).getByText('Implemented cache wrapper with tests.')).toBeTruthy();
+    expect(within(dialog).getByText('/Users/dev/project-x/cache.go')).toBeTruthy();
+    expect(within(dialog).getByText('1.5k')).toBeTruthy();
     expect(within(dialog).getByText('research')).toBeTruthy();
 
+    // Switch to History tab and inspect full chat history trail
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'History (2)' }));
+    expect(within(dialog).getByText('2 messages')).toBeTruthy();
+    expect(within(dialog).getByText(/edit_file/)).toBeTruthy();
+
+    // Switch back to Overview for Copy buttons
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Overview' }));
     const copyButtons = within(dialog).getAllByRole('button', { name: 'Copy' });
-    fireEvent.click(copyButtons[0]);
+    fireEvent.click(copyButtons[copyButtons.length - 2]);
     expect(writeText).toHaveBeenCalledWith('/Users/dev/project-x');
-    fireEvent.click(copyButtons[1]);
+    fireEvent.click(copyButtons[copyButtons.length - 1]);
     expect(writeText).toHaveBeenCalledWith('peek-1');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Board' }));

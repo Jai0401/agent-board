@@ -146,9 +146,15 @@ type claudeTranscriptLine struct {
 	IsSidechain bool   `json:"isSidechain"`
 	CWD         string `json:"cwd"`
 	SessionID   string `json:"sessionId"`
+	Timestamp   string `json:"timestamp"`
 	Message     struct {
 		Role    string          `json:"role"`
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
+		Usage   *struct {
+			InputTokens  int64 `json:"input_tokens"`
+			OutputTokens int64 `json:"output_tokens"`
+		} `json:"usage"`
 	} `json:"message"`
 }
 
@@ -186,53 +192,165 @@ func extractClaudeText(raw json.RawMessage, skipToolResults bool) string {
 	return ""
 }
 
-func (ClaudeAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
-	headLines, tailLines, ok, note := readBoundedJSONL(transcriptPath, peekHeadBytes, peekTailBytes)
-	if !ok {
-		return board.PeekTranscript{Available: false, Note: note}, nil
+func extractClaudeTools(raw json.RawMessage) (tools []string, editedFiles, readFiles []string) {
+	trimmed := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, nil, nil
 	}
-
-	var initialPrompt string
-	for _, line := range headLines {
-		var entry claudeTranscriptLine
-		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.IsSidechain {
+	var blocks []struct {
+		Type  string         `json:"type"`
+		Name  string         `json:"name"`
+		Input map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil, nil, nil
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_use" || b.Name == "" {
 			continue
 		}
-		if entry.Type == "user" {
-			text := extractClaudeText(entry.Message.Content, true)
-			if text != "" {
-				initialPrompt = clipSnippet(text)
-				break
+		tools = append(tools, b.Name)
+		if p := unquoteArgPath(b.Input["file_path"]); p != "" {
+			switch b.Name {
+			case "Edit", "Write", "MultiEdit":
+				editedFiles = append(editedFiles, p)
+			default:
+				readFiles = append(readFiles, p)
 			}
 		}
 	}
+	return tools, editedFiles, readFiles
+}
 
-	var lastAssistant string
-	for i := len(tailLines) - 1; i >= 0; i-- {
+func (ClaudeAdapter) parseTranscript(transcriptPath string) (peek board.PeekTranscript, sessionID string) {
+	var (
+		messages       []board.TranscriptMessage
+		pendingTools   []string
+		editedFiles    []string
+		readFiles      []string
+		toolCounts     = make(map[string]int)
+		model          string
+		workspace      string
+		userTurns      int
+		assistantTurns int
+		toolCallCount  int
+		inputTokens    int64
+		outputTokens   int64
+		initialPrompt  string
+		lastAssistant  string
+	)
+
+	ok, note := streamJSONL(transcriptPath, func(line []byte) {
 		var entry claudeTranscriptLine
-		if err := json.Unmarshal([]byte(tailLines[i]), &entry); err != nil || entry.IsSidechain {
-			continue
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return
 		}
-		if entry.Type == "assistant" {
+		if sessionID == "" && strings.TrimSpace(entry.SessionID) != "" {
+			sessionID = strings.TrimSpace(entry.SessionID)
+		}
+		if workspace == "" && strings.TrimSpace(entry.CWD) != "" {
+			workspace = strings.TrimSpace(entry.CWD)
+		}
+		if entry.IsSidechain {
+			return
+		}
+		if entry.Message.Model != "" {
+			model = entry.Message.Model
+		}
+		if entry.Message.Usage != nil {
+			inputTokens += entry.Message.Usage.InputTokens
+			outputTokens += entry.Message.Usage.OutputTokens
+		}
+
+		switch entry.Type {
+		case "user":
+			text := extractClaudeText(entry.Message.Content, true)
+			if text == "" {
+				return
+			}
+			userTurns++
+			if initialPrompt == "" {
+				initialPrompt = clipSnippet(text)
+			}
+			pendingTools = nil
+			messages = append(messages, board.TranscriptMessage{
+				Role:      "user",
+				Content:   text,
+				Timestamp: entry.Timestamp,
+			})
+
+		case "assistant":
+			tools, edited, read := extractClaudeTools(entry.Message.Content)
+			for _, t := range tools {
+				toolCounts[t]++
+				toolCallCount++
+				pendingTools = append(pendingTools, t)
+			}
+			editedFiles = append(editedFiles, edited...)
+			readFiles = append(readFiles, read...)
+
 			text := extractClaudeText(entry.Message.Content, false)
 			if text != "" {
+				assistantTurns++
 				lastAssistant = clipSnippet(text)
-				break
+				messages = append(messages, board.TranscriptMessage{
+					Role:      "assistant",
+					Content:   text,
+					Timestamp: entry.Timestamp,
+					Model:     entry.Message.Model,
+					Tools:     uniqueStrings(pendingTools),
+				})
+				pendingTools = nil
 			}
 		}
+	})
+
+	if !ok {
+		return board.PeekTranscript{Available: false, Note: note}, sessionID
 	}
 
-	if initialPrompt == "" && lastAssistant == "" {
+	if len(pendingTools) > 0 {
+		messages = append(messages, board.TranscriptMessage{
+			Role:    "assistant",
+			Content: "Ran tools.",
+			Model:   model,
+			Tools:   uniqueStrings(pendingTools),
+		})
+	}
+
+	if initialPrompt == "" && lastAssistant == "" && len(messages) == 0 {
 		return board.PeekTranscript{
 			Available: false,
 			Note:      "No readable prompt or response found in transcript.",
-		}, nil
+		}, sessionID
 	}
+
+	capped, truncated := capMessages(messages, maxTrailMessages)
+	if workspace == "" {
+		workspace = inferWorkspaceFromPaths(editedFiles)
+	}
+
 	return board.PeekTranscript{
 		Available:            true,
 		InitialPrompt:        initialPrompt,
 		LastAssistantMessage: lastAssistant,
-	}, nil
+		Model:                model,
+		Workspace:            workspace,
+		UserTurns:            userTurns,
+		AssistantTurns:       assistantTurns,
+		ToolCallCount:        toolCallCount,
+		InputTokens:          inputTokens,
+		OutputTokens:         outputTokens,
+		FilesTouched:         dedupeFiles(editedFiles, readFiles, maxFilesTouched),
+		Tools:                topTools(toolCounts, maxTopTools),
+		Messages:             capped,
+		Truncated:            truncated,
+	}, sessionID
+}
+
+func (c ClaudeAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, error) {
+	peek, _ := c.parseTranscript(transcriptPath)
+	return peek, nil
 }
 
 func (c ClaudeAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.DiscoveredSession, error) {
@@ -244,37 +362,23 @@ func (c ClaudeAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.
 	out := make([]board.DiscoveredSession, 0)
 	for _, path := range matches {
 		info, err := os.Stat(path)
-		if err != nil || info.ModTime().Before(since) {
+		if err != nil {
 			continue
 		}
-		headLines, _, ok, _ := readBoundedJSONL(path, peekHeadBytes, peekTailBytes)
-		if !ok {
+		if !since.IsZero() && info.ModTime().Before(since) {
 			continue
 		}
-		var sessionID, workspace string
-		for _, line := range headLines {
-			var entry claudeTranscriptLine
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				continue
-			}
-			if sessionID == "" && strings.TrimSpace(entry.SessionID) != "" {
-				sessionID = strings.TrimSpace(entry.SessionID)
-			}
-			if workspace == "" && strings.TrimSpace(entry.CWD) != "" {
-				workspace = strings.TrimSpace(entry.CWD)
-			}
-			if sessionID != "" && workspace != "" {
-				break
-			}
+		peek, sessionID := c.parseTranscript(path)
+		if !peek.Available {
+			continue
 		}
 		if sessionID == "" {
 			sessionID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 		}
-		peek, _ := c.ReadPeek(path)
 		out = append(out, newDiscoveredSession(
 			board.HarnessClaude,
 			sessionID,
-			workspace,
+			peek.Workspace,
 			path,
 			info.ModTime(),
 			peek,

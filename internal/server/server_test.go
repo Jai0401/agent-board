@@ -494,10 +494,10 @@ func TestTicket06_PeekLazyTranscriptsAndMissingFallback(t *testing.T) {
 	// Antigravity transcript fixture
 	agPath := filepath.Join(dir, "ag-transcript.jsonl")
 	agContent := strings.Join([]string{
-		`{"type":"USER_INPUT","content":"<USER_REQUEST>\nBuild agent board\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"}`,
-		`{"type":"PLANNER_RESPONSE","content":"Drafting spec now."}`,
-		`{"type":"PLANNER_RESPONSE","content":""}`,
-		`{"type":"PLANNER_RESPONSE","content":"All 9 tickets are ready."}`,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-30T10:00:00Z","content":"<USER_REQUEST>\nBuild agent board\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-neon-high","input_tokens":500,"output_tokens":80,"content":"Drafting spec now.","tool_calls":[{"name":"write_file","args":{"Path":"\"/Users/dev/workspace/agent-board/docs/SPEC.md\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","content":""}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-neon-high","input_tokens":300,"output_tokens":60,"content":"All 9 tickets are ready."}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(agPath, []byte(agContent), 0o600); err != nil {
 		t.Fatalf("write ag fixture: %v", err)
@@ -518,6 +518,9 @@ func TestTicket06_PeekLazyTranscriptsAndMissingFallback(t *testing.T) {
 	resp.Body.Close()
 	if !agPeek.Transcript.Available || agPeek.Transcript.InitialPrompt != "Build agent board" || agPeek.Transcript.LastAssistantMessage != "All 9 tickets are ready." {
 		t.Fatalf("unexpected ag peek: %+v", agPeek.Transcript)
+	}
+	if len(agPeek.Transcript.Messages) != 3 || agPeek.Transcript.ToolCallCount != 1 || len(agPeek.Transcript.FilesTouched) != 1 || agPeek.Transcript.InputTokens != 800 {
+		t.Fatalf("expected full trail/tools/files/tokens in ag peek, got %+v", agPeek.Transcript)
 	}
 
 	// Claude Code transcript fixture (ignores isSidechain and tool_result user entries)
@@ -639,13 +642,27 @@ func TestTicket09_OnDemandImportDiscoveryExclusionAndSelectiveCommit(t *testing.
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	clk := newFakeClock(now)
 
-	// Seed an Antigravity transcript fixture
+	// Seed a top-level Antigravity transcript fixture (USER_EXPLICIT + tool call touching a workspace file)
 	agLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", "ag-imp-1", ".system_generated", "logs")
 	if err := os.MkdirAll(agLogDir, 0o755); err != nil {
 		t.Fatalf("mkdir ag: %v", err)
 	}
 	agFile := filepath.Join(agLogDir, "transcript.jsonl")
-	_ = os.WriteFile(agFile, []byte(`{"type":"USER_INPUT","content":"<USER_REQUEST>Refactor auth</USER_REQUEST>"}`+"\n"+`{"type":"PLANNER_RESPONSE","content":"Done refactoring."}`+"\n"), 0o600)
+	_ = os.WriteFile(agFile, []byte(strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>Refactor auth</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-neon-high","input_tokens":100,"output_tokens":20,"tool_calls":[{"name":"edit_file","args":{"Path":"\"/Users/dev/workspace/auth-app/auth.go\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-neon-high","input_tokens":120,"output_tokens":45,"content":"Done refactoring."}`,
+	}, "\n")+"\n"), 0o600)
+
+	// Seed an internal subagent brain dir (SYSTEM_MESSAGE only, no USER_EXPLICIT) that MUST be skipped!
+	subLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", "ag-sub-only", ".system_generated", "logs")
+	if err := os.MkdirAll(subLogDir, 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(subLogDir, "transcript.jsonl"), []byte(strings.Join([]string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"Subagent task"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"Done subagent work."}`,
+	}, "\n")+"\n"), 0o600)
 
 	// Seed two Claude Code transcript fixtures (one already on board, one new)
 	ccDir := filepath.Join(home, ".claude", "projects", "-repo-api")
@@ -692,7 +709,17 @@ func TestTicket09_OnDemandImportDiscoveryExclusionAndSelectiveCommit(t *testing.
 	resp.Body.Close()
 
 	if len(disc.Sessions) != 2 {
-		t.Fatalf("expected 2 discovered candidates, got %d: %+v", len(disc.Sessions), disc.Sessions)
+		t.Fatalf("expected 2 discovered candidates (excluding subagent), got %d: %+v", len(disc.Sessions), disc.Sessions)
+	}
+	for _, c := range disc.Sessions {
+		if c.ExternalSessionID == "ag-sub-only" {
+			t.Fatalf("subagent brain dir must not appear in import discovery: %+v", disc.Sessions)
+		}
+		if c.ExternalSessionID == "ag-imp-1" {
+			if c.WorkspaceName != "auth-app" || c.Model != "gemini-neon-high" || c.TurnCount != 1 {
+				t.Fatalf("expected inferred workspace/model/turns on ag-imp-1, got %+v", c)
+			}
+		}
 	}
 
 	// Selective import: pick only cc-new

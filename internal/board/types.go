@@ -92,12 +92,38 @@ type Subagent struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
+// ToolCount tracks how often a tool was invoked during a Session.
+type ToolCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// TranscriptMessage represents one user or assistant message in a Session's chat trail.
+type TranscriptMessage struct {
+	Role      string   `json:"role"`
+	Content   string   `json:"content"`
+	Timestamp string   `json:"timestamp,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Tools     []string `json:"tools,omitempty"`
+}
+
 // PeekTranscript is lazily parsed from a Harness's on-disk transcript file.
 type PeekTranscript struct {
-	Available            bool   `json:"available"`
-	InitialPrompt        string `json:"initial_prompt,omitempty"`
-	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
-	Note                 string `json:"note,omitempty"`
+	Available            bool                `json:"available"`
+	InitialPrompt        string              `json:"initial_prompt,omitempty"`
+	LastAssistantMessage string              `json:"last_assistant_message,omitempty"`
+	Model                string              `json:"model,omitempty"`
+	Workspace            string              `json:"workspace,omitempty"`
+	UserTurns            int                 `json:"user_turns"`
+	AssistantTurns       int                 `json:"assistant_turns"`
+	ToolCallCount        int                 `json:"tool_call_count"`
+	InputTokens          int64               `json:"input_tokens,omitempty"`
+	OutputTokens         int64               `json:"output_tokens,omitempty"`
+	FilesTouched         []string            `json:"files_touched,omitempty"`
+	Tools                []ToolCount         `json:"tools,omitempty"`
+	Messages             []TranscriptMessage `json:"messages,omitempty"`
+	Truncated            bool                `json:"truncated,omitempty"`
+	Note                 string              `json:"note,omitempty"`
 }
 
 // PeekResponse is returned by GET /api/sessions/{id}/peek.
@@ -117,6 +143,8 @@ type DiscoveredSession struct {
 	Title             string         `json:"title"`
 	State             AttentionState `json:"state"`
 	Preview           string         `json:"preview"`
+	Model             string         `json:"model,omitempty"`
+	TurnCount         int            `json:"turn_count"`
 	TranscriptPath    string         `json:"transcript_path"`
 	LastActivityAt    time.Time      `json:"last_activity_at"`
 }
