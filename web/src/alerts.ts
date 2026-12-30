@@ -34,9 +34,9 @@ export function formatBoardTitle(needsInputCount: number, needsReviewCount: numb
 
 export function buildFaviconHref(hasNeedsInput: boolean): string {
   const dot = hasNeedsInput
-    ? `<circle cx="24" cy="8" r="7" fill="#f59e0b" stroke="#0c0e12" stroke-width="2"/>`
+    ? `<circle cx="24" cy="8" r="7" fill="#f59e0b" stroke="#000000" stroke-width="2"/>`
     : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#181c25"/><rect x="5" y="7" width="6" height="18" rx="1.5" fill="#38bdf8"/><rect x="13" y="7" width="6" height="12" rx="1.5" fill="#a78bfa"/><rect x="21" y="7" width="6" height="15" rx="1.5" fill="#4ade80"/>${dot}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#000000" stroke="#262626" stroke-width="1.5"/><rect x="5" y="7" width="6" height="18" rx="1" fill="#3291ff"/><rect x="13" y="7" width="6" height="12" rx="1" fill="#50e3c2"/><rect x="21" y="7" width="6" height="15" rx="1" fill="#ededed"/>${dot}</svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 

@@ -466,6 +466,7 @@ export function App({ transport }: AppProps) {
                   <button
                     type="button"
                     key={h}
+                    data-harness={h}
                     class={`pill${active ? ' active' : ''}`}
                     aria-pressed={active}
                     onClick={() => setSelectedHarnesses((prev) => toggleValue(prev, h))}
@@ -491,7 +492,7 @@ export function App({ transport }: AppProps) {
         </div>
       )}
 
-      {error && <div class="empty-column">{error}</div>}
+      {error && <div class="board-error">{error}</div>}
       {focusNotice && (
         <div class="notice-bar" role="status">
           <span>{focusNotice}</span>
@@ -505,7 +506,13 @@ export function App({ transport }: AppProps) {
         {COLUMNS.map(({ state, label }) => {
           const list = grouped[state];
           return (
-            <section class="column" data-state={state} aria-label={label} key={state}>
+            <section
+              class="column"
+              data-state={state}
+              data-has-items={list.length > 0 ? 'true' : 'false'}
+              aria-label={label}
+              key={state}
+            >
               <div class="column-header">
                 <span class="column-title">
                   <span class="col-dot" />
@@ -566,22 +573,35 @@ export function App({ transport }: AppProps) {
                             </button>
                           </div>
                         </div>
-                        <div class="card-meta-row">
-                          <span class="badge badge-harness">{s.harness}</span>
-                          {s.workspace_name && (
-                            <span class="badge badge-workspace">{s.workspace_name}</span>
-                          )}
-                          {s.stale && <span class="badge badge-stale">stale</span>}
-                          {s.total_subagents > 0 && (
-                            <span class="badge badge-subagents" title="Subagents">
-                              {s.active_subagents > 0
-                                ? `${s.active_subagents}/${s.total_subagents} sub`
-                                : `${s.total_subagents} sub`}
-                            </span>
-                          )}
-                        </div>
                         <div class={`card-status${showTool ? ' tool' : ''}`}>{statusLine}</div>
                         <div class="card-footer">
+                          <div class="card-meta-row">
+                            <span class="badge badge-harness" data-harness={s.harness}>
+                              {s.harness}
+                            </span>
+                            {s.workspace_name && (
+                              <>
+                                <span class="meta-sep">·</span>
+                                <span class="badge badge-workspace">{s.workspace_name}</span>
+                              </>
+                            )}
+                            {s.stale && (
+                              <>
+                                <span class="meta-sep">·</span>
+                                <span class="badge badge-stale">stale</span>
+                              </>
+                            )}
+                            {s.total_subagents > 0 && (
+                              <>
+                                <span class="meta-sep">·</span>
+                                <span class="badge badge-subagents" title="Subagents">
+                                  {s.active_subagents > 0
+                                    ? `${s.active_subagents}/${s.total_subagents} sub`
+                                    : `${s.total_subagents} sub`}
+                                </span>
+                              </>
+                            )}
+                          </div>
                           <span>{formatElapsed(s.state_changed_at, nowMs)}</span>
                         </div>
                       </article>
@@ -610,9 +630,19 @@ export function App({ transport }: AppProps) {
               <div>
                 <h2 class="drawer-title">{selectedSession.title}</h2>
                 <div class="card-meta-row">
-                  <span class="badge badge-harness">{selectedSession.harness}</span>
-                  <span class="badge badge-workspace">{STATE_LABELS[selectedSession.state]}</span>
-                  {selectedSession.stale && <span class="badge badge-stale">stale</span>}
+                  <span class="badge badge-harness" data-harness={selectedSession.harness}>
+                    {selectedSession.harness}
+                  </span>
+                  <span class="meta-sep">·</span>
+                  <span class="badge badge-state" data-state={selectedSession.state}>
+                    {STATE_LABELS[selectedSession.state]}
+                  </span>
+                  {selectedSession.stale && (
+                    <>
+                      <span class="meta-sep">·</span>
+                      <span class="badge badge-stale">stale</span>
+                    </>
+                  )}
                 </div>
               </div>
               <button
@@ -634,7 +664,7 @@ export function App({ transport }: AppProps) {
               {selectedSession.active_tool && selectedSession.state === 'working' && (
                 <div class="drawer-section">
                   <span class="drawer-label">Active Tool</span>
-                  <div class="mono-row">
+                  <div class="mono-row tool-row">
                     <span>{selectedSession.active_tool}</span>
                     <span>
                       {formatElapsed(selectedSession.tool_started_at ?? selectedSession.state_changed_at, nowMs)}
@@ -735,13 +765,13 @@ export function App({ transport }: AppProps) {
                 ) : peek && peek.transcript.available ? (
                   <>
                     {peek.transcript.initial_prompt && (
-                      <div class="drawer-section">
+                      <div class="drawer-subsection">
                         <span class="drawer-label">Initial Prompt</span>
                         <div class="drawer-text">{peek.transcript.initial_prompt}</div>
                       </div>
                     )}
                     {peek.transcript.last_assistant_message && (
-                      <div class="drawer-section">
+                      <div class="drawer-subsection">
                         <span class="drawer-label">Last Assistant Response</span>
                         <div class="drawer-text">{peek.transcript.last_assistant_message}</div>
                       </div>
@@ -831,7 +861,7 @@ export function App({ transport }: AppProps) {
                 <div class="empty-column">No new recent sessions found.</div>
               ) : (
                 <>
-                  <div class="card-actions">
+                  <div class="import-controls">
                     <button
                       type="button"
                       class="pill"
@@ -860,11 +890,19 @@ export function App({ transport }: AppProps) {
                           <div class="import-info">
                             <div class="import-title">{c.title}</div>
                             <div class="card-meta-row">
-                              <span class="badge badge-harness">{c.harness}</span>
+                              <span class="badge badge-harness" data-harness={c.harness}>
+                                {c.harness}
+                              </span>
                               {c.workspace_name && (
-                                <span class="badge badge-workspace">{c.workspace_name}</span>
+                                <>
+                                  <span class="meta-sep">·</span>
+                                  <span class="badge badge-workspace">{c.workspace_name}</span>
+                                </>
                               )}
-                              <span class="header-meta">{STATE_LABELS[c.state]}</span>
+                              <span class="meta-sep">·</span>
+                              <span class="badge badge-state" data-state={c.state}>
+                                {STATE_LABELS[c.state]}
+                              </span>
                             </div>
                           </div>
                         </label>
