@@ -394,11 +394,23 @@ export function App({ transport }: AppProps) {
     <div class="board-shell">
       <header class="board-header">
         <div class="brand">
-          <span class={`brand-dot${hasNeedsInput ? ' alert' : ''}`} />
+          <svg
+            class="geist-mark"
+            width="13"
+            height="11"
+            viewBox="0 0 13 11"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M6.5 0L13 11H0L6.5 0Z" />
+          </svg>
+          <span class="brand-slash" aria-hidden="true">/</span>
           <span>Agent Board</span>
+          <span class="brand-slash" aria-hidden="true">/</span>
           <span class="header-meta">
             {sessions.length} session{sessions.length === 1 ? '' : 's'}
           </span>
+          <span class={`brand-dot${hasNeedsInput ? ' alert' : ''}`} aria-hidden="true" />
         </div>
         <div class="header-controls">
           <button
