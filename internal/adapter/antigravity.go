@@ -61,7 +61,7 @@ func (AntigravityAdapter) TranslateHook(raw []byte, _ HookEnv) ([]board.Signal, 
 		base.Type = board.SignalSessionStarted
 		return []board.Signal{base}, nil
 
-	case "PreInvocation", "PostInvocation":
+	case "PreInvocation":
 		base.Type = board.SignalTurnStarted
 		if strings.TrimSpace(p.LastUserInput) != "" {
 			base.Preview = board.TruncateRunes(p.LastUserInput, board.MaxPreviewRunes)
@@ -186,28 +186,15 @@ func (a AntigravityAdapter) DiscoverRecent(homeDir string, since time.Time) ([]b
 			continue
 		}
 		peek, _ := a.ReadPeek(path)
-		title := board.TruncateRunes(peek.InitialPrompt, board.MaxTitleRunes)
-		if title == "" {
-			title = "Antigravity session"
-		}
-		preview := board.TruncateRunes(peek.LastAssistantMessage, board.MaxPreviewRunes)
-		if preview == "" {
-			preview = board.TruncateRunes(peek.InitialPrompt, board.MaxPreviewRunes)
-		}
-		state := board.StateDone
-		if peek.LastAssistantMessage != "" && time.Since(info.ModTime()) <= 24*time.Hour {
-			state = board.StateNeedsReview
-		}
-		out = append(out, board.DiscoveredSession{
-			ID:                board.SessionID(board.HarnessAntigravity, convID),
-			Harness:           board.HarnessAntigravity,
-			ExternalSessionID: convID,
-			Title:             title,
-			State:             state,
-			Preview:           preview,
-			TranscriptPath:    path,
-			LastActivityAt:    info.ModTime().UTC(),
-		})
+		out = append(out, newDiscoveredSession(
+			board.HarnessAntigravity,
+			convID,
+			"",
+			path,
+			info.ModTime(),
+			peek,
+			"Antigravity session",
+		))
 	}
 	return out, nil
 }

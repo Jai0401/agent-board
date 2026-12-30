@@ -94,6 +94,39 @@ func clipSnippet(s string) string {
 	return strings.TrimSpace(string(r[:maxPeekRunes-1])) + "…"
 }
 
+func newDiscoveredSession(
+	harness board.Harness,
+	extID, workspace, transcriptPath string,
+	modTime time.Time,
+	peek board.PeekTranscript,
+	fallbackTitle string,
+) board.DiscoveredSession {
+	title := board.TruncateRunes(peek.InitialPrompt, board.MaxTitleRunes)
+	if title == "" {
+		title = fallbackTitle
+	}
+	preview := board.TruncateRunes(peek.LastAssistantMessage, board.MaxPreviewRunes)
+	if preview == "" {
+		preview = board.TruncateRunes(peek.InitialPrompt, board.MaxPreviewRunes)
+	}
+	state := board.StateDone
+	if peek.LastAssistantMessage != "" && time.Since(modTime) <= board.DoneVisibleFor {
+		state = board.StateNeedsReview
+	}
+	return board.DiscoveredSession{
+		ID:                board.SessionID(harness, extID),
+		Harness:           harness,
+		ExternalSessionID: extID,
+		Workspace:         workspace,
+		WorkspaceName:     board.DeriveWorkspaceName(workspace),
+		Title:             title,
+		State:             state,
+		Preview:           preview,
+		TranscriptPath:    transcriptPath,
+		LastActivityAt:    modTime.UTC(),
+	}
+}
+
 // HookEnv carries lightweight process environment metadata available during hook execution.
 type HookEnv struct {
 	TermProgram string

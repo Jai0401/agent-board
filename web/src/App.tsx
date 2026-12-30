@@ -279,6 +279,7 @@ export function App({ transport }: AppProps) {
     e.stopPropagation();
     try {
       const updated = await transport.ackSession(id);
+      prevStatesRef.current.set(updated.id, updated.state);
       setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to acknowledge session');
@@ -289,6 +290,7 @@ export function App({ transport }: AppProps) {
     e.stopPropagation();
     try {
       await transport.removeSession(id);
+      prevStatesRef.current.delete(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
       setSelectedId((prev) => (prev === id ? null : prev));
     } catch (err) {
@@ -319,10 +321,11 @@ export function App({ transport }: AppProps) {
       const imported = await transport.importSessions(chosen);
       setSessions((prev) => {
         const next = prev.slice();
-        for (const item of imported) {
-          const idx = next.findIndex((s) => s.id === item.id);
-          if (idx === -1) next.unshift(item);
-          else next[idx] = item;
+        for (const session of imported) {
+          prevStatesRef.current.set(session.id, session.state);
+          const idx = next.findIndex((s) => s.id === session.id);
+          if (idx === -1) next.unshift(session);
+          else next[idx] = session;
         }
         return next;
       });
@@ -336,6 +339,7 @@ export function App({ transport }: AppProps) {
     try {
       const ids = await transport.clearDone();
       const drop = new Set(ids);
+      for (const id of ids) prevStatesRef.current.delete(id);
       setSessions((prev) => prev.filter((s) => !drop.has(s.id) && s.state !== 'done'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to clear done sessions');
@@ -578,6 +582,11 @@ export function App({ transport }: AppProps) {
             </div>
 
             <div class="drawer-body">
+              {focusNotice && (
+                <div class="drawer-notice" role="status">
+                  {focusNotice}
+                </div>
+              )}
               {selectedSession.active_tool && selectedSession.state === 'working' && (
                 <div class="drawer-section">
                   <span class="drawer-label">Active Tool</span>

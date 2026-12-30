@@ -130,7 +130,7 @@ func writeJSONWithBackup(path string, obj map[string]any, existed, dryRun bool, 
 	data = append(data, '\n')
 
 	if dryRun {
-		fmt.Fprintf(out, "[dry-run] %s %s\n", action, path)
+		fmt.Fprintf(out, "[dry-run] %s %s\n%s", action, path, data)
 		return nil
 	}
 
@@ -213,6 +213,10 @@ var claudeEvents = []string{
 	"SessionEnd",
 }
 
+func isAgentBoardClaudeCommand(cmd string) bool {
+	return strings.Contains(cmd, "agent-board") && strings.Contains(cmd, claudeHookMarker)
+}
+
 func isAgentBoardClaudeGroup(group any) bool {
 	gm, ok := group.(map[string]any)
 	if !ok {
@@ -228,7 +232,7 @@ func isAgentBoardClaudeGroup(group any) bool {
 			return false
 		}
 		cmd, _ := hm["command"].(string)
-		if !strings.Contains(cmd, claudeHookMarker) {
+		if !isAgentBoardClaudeCommand(cmd) {
 			return false
 		}
 	}
@@ -246,7 +250,7 @@ func stripAgentBoardClaudeHooks(existing []any) []any {
 				filtered := make([]any, 0, len(hooks))
 				for _, h := range hooks {
 					if hm, ok := h.(map[string]any); ok {
-						if cmd, _ := hm["command"].(string); strings.Contains(cmd, claudeHookMarker) {
+						if cmd, _ := hm["command"].(string); isAgentBoardClaudeCommand(cmd) {
 							continue
 						}
 					}

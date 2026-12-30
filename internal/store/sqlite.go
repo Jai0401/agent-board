@@ -337,28 +337,3 @@ func (s *SQLiteStore) DeleteSession(id string) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
-
-// DeleteDoneSessions removes all Done Sessions and returns their IDs.
-func (s *SQLiteStore) DeleteDoneSessions() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM sessions WHERE state = ?`, string(board.StateDone))
-	if err != nil {
-		return nil, fmt.Errorf("query done sessions: %w", err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if _, err := s.db.Exec(`DELETE FROM sessions WHERE state = ?`, string(board.StateDone)); err != nil {
-		return nil, fmt.Errorf("delete done sessions: %w", err)
-	}
-	return ids, nil
-}

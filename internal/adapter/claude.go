@@ -271,30 +271,15 @@ func (c ClaudeAdapter) DiscoverRecent(homeDir string, since time.Time) ([]board.
 			sessionID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 		}
 		peek, _ := c.ReadPeek(path)
-		title := board.TruncateRunes(peek.InitialPrompt, board.MaxTitleRunes)
-		if title == "" {
-			title = "Claude Code session"
-		}
-		preview := board.TruncateRunes(peek.LastAssistantMessage, board.MaxPreviewRunes)
-		if preview == "" {
-			preview = board.TruncateRunes(peek.InitialPrompt, board.MaxPreviewRunes)
-		}
-		state := board.StateDone
-		if peek.LastAssistantMessage != "" && time.Since(info.ModTime()) <= 24*time.Hour {
-			state = board.StateNeedsReview
-		}
-		out = append(out, board.DiscoveredSession{
-			ID:                board.SessionID(board.HarnessClaude, sessionID),
-			Harness:           board.HarnessClaude,
-			ExternalSessionID: sessionID,
-			Workspace:         workspace,
-			WorkspaceName:     board.DeriveWorkspaceName(workspace),
-			Title:             title,
-			State:             state,
-			Preview:           preview,
-			TranscriptPath:    path,
-			LastActivityAt:    info.ModTime().UTC(),
-		})
+		out = append(out, newDiscoveredSession(
+			board.HarnessClaude,
+			sessionID,
+			workspace,
+			path,
+			info.ModTime(),
+			peek,
+			"Claude Code session",
+		))
 	}
 	return out, nil
 }

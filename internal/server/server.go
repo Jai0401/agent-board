@@ -352,6 +352,14 @@ func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return
 	}
+	if cur.State == board.StateDone {
+		writeJSON(w, http.StatusOK, *cur)
+		return
+	}
+	if cur.State != board.StateNeedsReview && cur.State != board.StateNeedsInput {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "only Needs Review or Needs Input sessions can be acknowledged"})
+		return
+	}
 	now := s.clock.Now()
 	cur.State = board.StateDone
 	cur.ActiveTool = ""
@@ -383,13 +391,24 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearDone(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.store.DeleteDoneSessions()
+	all, err := s.store.ListSessions()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	if ids == nil {
-		ids = []string{}
+	now := s.clock.Now()
+	ids := make([]string, 0)
+	for _, sess := range all {
+		if sess.State == board.StateDone && now.Sub(sess.StateChangedAt) <= board.DoneVisibleFor {
+			deleted, err := s.store.DeleteSession(sess.ID)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if deleted {
+				ids = append(ids, sess.ID)
+			}
+		}
 	}
 	s.broker.publish("board_cleared", map[string]any{"ids": ids})
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": len(ids), "ids": ids})
@@ -402,7 +421,8 @@ func (s *Server) handleDiscoverImport(w http.ResponseWriter, r *http.Request) {
 			hours = parsed
 		}
 	}
-	since := s.clock.Now().Add(-time.Duration(hours) * time.Hour)
+	now := s.clock.Now()
+	since := now.Add(-time.Duration(hours) * time.Hour)
 	existing, err := s.store.ListSessions()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -410,6 +430,9 @@ func (s *Server) handleDiscoverImport(w http.ResponseWriter, r *http.Request) {
 	}
 	existingIDs := make(map[string]struct{}, len(existing))
 	for _, sess := range existing {
+		if sess.State == board.StateDone && now.Sub(sess.StateChangedAt) > board.DoneVisibleFor {
+			continue
+		}
 		existingIDs[sess.ID] = struct{}{}
 	}
 
@@ -448,8 +471,16 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		if harness == "" || extID == "" {
 			continue
 		}
+		id := board.SessionID(harness, extID)
+		if cur, err := s.store.GetSession(id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		} else if cur != nil && cur.State != board.StateDone {
+			// Do not clobber an active live Session on the Board.
+			continue
+		}
 		state := c.State
-		if state != board.StateNeedsReview && state != board.StateDone && state != board.StateWorking && state != board.StateNeedsInput {
+		if state != board.StateNeedsReview && state != board.StateDone {
 			state = board.StateDone
 		}
 		lastAct := c.LastActivityAt.UTC()
@@ -462,7 +493,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		}
 		ws := strings.TrimSpace(c.Workspace)
 		sess := board.Session{
-			ID:                board.SessionID(harness, extID),
+			ID:                id,
 			Harness:           harness,
 			ExternalSessionID: extID,
 			Workspace:         ws,

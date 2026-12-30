@@ -1,7 +1,7 @@
 .PHONY: build-ui build test vet clean
 
 build-ui:
-	cd web && npm run build
+	cd web && npm run build && touch ../internal/ui/dist/.gitkeep
 
 build: build-ui
 	go build -o bin/agent-board ./cmd/agent-board

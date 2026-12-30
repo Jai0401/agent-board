@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -29,9 +30,18 @@ func defaultDBPath() string {
 	return filepath.Join(dir, "agent-board", "board.db")
 }
 
+func defaultPort() int {
+	if raw := os.Getenv("AGENT_BOARD_PORT"); raw != "" {
+		if p, err := strconv.Atoi(raw); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 4242
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	port := fs.Int("port", 4242, "Loopback port to bind on 127.0.0.1")
+	port := fs.Int("port", defaultPort(), "Loopback port to bind on 127.0.0.1 (or AGENT_BOARD_PORT)")
 	dbPath := fs.String("db", defaultDBPath(), "Path to SQLite metadata database")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -90,7 +100,7 @@ func runServe(args []string) error {
 
 func runHook(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
-	port := fs.Int("port", 4242, "Daemon loopback port")
+	port := fs.Int("port", defaultPort(), "Daemon loopback port (or AGENT_BOARD_PORT)")
 	// Extract harness positional arg whether before or after flags.
 	var harness string
 	var flagArgs []string
@@ -119,7 +129,7 @@ func runInstall(args []string, uninstall bool) error {
 	dryRun := fs.Bool("dry-run", false, "Preview changes without writing files")
 	binary := fs.String("binary", "", "Path to agent-board binary (defaults to current executable)")
 	home := fs.String("home", "", "Home directory containing Harness configs (defaults to $HOME)")
-	port := fs.Int("port", 4242, "Daemon loopback port")
+	port := fs.Int("port", defaultPort(), "Daemon loopback port (or AGENT_BOARD_PORT)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -141,7 +151,7 @@ func runImport(args []string) error {
 	all := fs.Bool("all", false, "Import all discovered recent sessions into the running daemon")
 	hours := fs.Int("hours", 72, "Look back window in hours")
 	home := fs.String("home", "", "Home directory containing Harness transcripts (defaults to $HOME)")
-	port := fs.Int("port", 4242, "Daemon loopback port")
+	port := fs.Int("port", defaultPort(), "Daemon loopback port (or AGENT_BOARD_PORT)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
