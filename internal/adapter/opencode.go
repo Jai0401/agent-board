@@ -147,6 +147,26 @@ func (OpenCodeAdapter) TranslateHook(raw []byte, env HookEnv) ([]board.Signal, e
 	}
 }
 
+func parseOpenCodeModel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "{") {
+		var obj struct {
+			ID         string `json:"id"`
+			ModelID    string `json:"modelID"`
+			ProviderID string `json:"providerID"`
+		}
+		if json.Unmarshal([]byte(s), &obj) == nil {
+			if t := firstNonEmpty(obj.ID, obj.ModelID); t != "" {
+				return t
+			}
+		}
+	}
+	return s
+}
+
 func openOpenCodeReadOnly(dbPath string) (*sql.DB, error) {
 	dsn := "file:" + dbPath + "?mode=ro&_pragma=busy_timeout(2000)"
 	db, err := sql.Open("sqlite", dsn)
@@ -239,7 +259,7 @@ func (OpenCodeAdapter) ReadPeek(transcriptPath string) (board.PeekTranscript, er
 	var (
 		msgs       []*msgRec
 		msgByID    = make(map[string]*msgRec)
-		model      = strings.TrimSpace(sessModel.String)
+		model      = parseOpenCodeModel(sessModel.String)
 		workspace  = strings.TrimSpace(directory)
 		tokensIn   int64
 		tokensOut  int64
@@ -465,7 +485,7 @@ WHERE (parent_id IS NULL OR parent_id = '')
 		if err := rows.Scan(&r.id, &r.title, &r.directory, &model, &r.timeUpdated); err != nil {
 			continue
 		}
-		r.model = strings.TrimSpace(model.String)
+		r.model = parseOpenCodeModel(model.String)
 		list = append(list, r)
 	}
 	_ = rows.Close()
