@@ -127,18 +127,43 @@ type FocusTarget struct {
 	ParentApp         string
 	ExternalSessionID string
 	Workspace         string
+	Title             string
 }
 
 // FocusResult reports whether the native Harness window could be focused.
 type FocusResult struct {
 	Focused        bool   `json:"focused"`
 	TargetApp      string `json:"target_app,omitempty"`
+	Copied         string `json:"copied,omitempty"`
+	Note           string `json:"note,omitempty"`
 	FallbackReason string `json:"fallback_reason,omitempty"`
 }
 
 // WindowFocuser activates the external Harness window for a Session.
 type WindowFocuser interface {
 	Focus(ctx context.Context, target FocusTarget) FocusResult
+}
+
+// MessageTarget carries Session metadata and the prompt text to send.
+type MessageTarget struct {
+	Harness           Harness
+	ExternalSessionID string
+	Workspace         string
+	Message           string
+}
+
+// MessageResult reports how a direct message was dispatched.
+type MessageResult struct {
+	Sent           bool     `json:"sent"`
+	Mode           string   `json:"mode,omitempty"`
+	Note           string   `json:"note,omitempty"`
+	FallbackReason string   `json:"fallback_reason,omitempty"`
+	Session        *Session `json:"session,omitempty"`
+}
+
+// SessionMessenger dispatches follow-up prompts to a Harness via its documented interface.
+type SessionMessenger interface {
+	Send(ctx context.Context, target MessageTarget, onDone func(err error)) MessageResult
 }
 
 // Clock abstracts wall-clock time for deterministic stale/decay tests.

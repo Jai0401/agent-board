@@ -6,6 +6,7 @@ import type {
   BoardTransport,
   DiscoveredSession,
   FocusResult,
+  MessageResult,
   PeekResponse,
   Session,
 } from './types';
@@ -48,6 +49,15 @@ function makeStubTransport(
     };
   });
   const focusSession = vi.fn(async (_id: string) => focusResult);
+  const sendMessage = vi.fn(async (id: string, msg: string): Promise<MessageResult> => {
+    const found = initial.find((s) => s.id === id) ?? makeSession({ id });
+    return {
+      sent: true,
+      mode: 'resume_cli',
+      note: 'Sent follow-up turn to Claude Code session.',
+      session: { ...found, state: 'working', preview: msg },
+    };
+  });
   const discoverImports = vi.fn(async () => discovered);
   const importSessions = vi.fn(async (items: DiscoveredSession[]) =>
     items.map((c) =>
@@ -76,6 +86,7 @@ function makeStubTransport(
     },
     peekSession,
     focusSession,
+    sendMessage,
     discoverImports,
     importSessions,
     ackSession,
@@ -92,6 +103,7 @@ function makeStubTransport(
     transport,
     peekSession,
     focusSession,
+    sendMessage,
     discoverImports,
     importSessions,
     ackSession,
@@ -375,6 +387,31 @@ describe('Board UI — Ticket 01 & 02', () => {
       expect(screen.queryByRole('dialog', { name: 'Import Sessions' })).toBeNull();
       expect(screen.getByText('Recovered AG session')).toBeTruthy();
       expect(screen.queryByText('Recovered CC session')).toBeNull();
+    });
+  });
+
+  it('sends a follow-up message from Peek Drawer, clears input, and updates state', async () => {
+    const cc = makeSession({
+      id: 'claude:msg-1',
+      harness: 'claude',
+      title: 'Fix auth',
+      state: 'needs_review',
+    });
+    const stub = makeStubTransport([cc]);
+
+    render(<App transport={stub.transport} />);
+    fireEvent.click(await screen.findByText('Fix auth'));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Session Peek' });
+    const textarea = within(dialog).getByLabelText('Message text') as HTMLTextAreaElement;
+    fireEvent.input(textarea, { target: { value: 'Add unit tests' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(stub.sendMessage).toHaveBeenCalledWith('claude:msg-1', 'Add unit tests');
+      expect(textarea.value).toBe('');
+      expect(within(dialog).getByText('Sent follow-up turn to Claude Code session.')).toBeTruthy();
+      expect(screen.getByTestId('count-working').textContent).toBe('1');
     });
   });
 });

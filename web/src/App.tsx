@@ -51,6 +51,9 @@ export function App({ transport }: AppProps) {
   const [peekError, setPeekError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [focusNotice, setFocusNotice] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replySending, setReplySending] = useState(false);
+  const [replyNote, setReplyNote] = useState<{ text: string; isError: boolean } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -216,6 +219,9 @@ export function App({ transport }: AppProps) {
   }
 
   useEffect(() => {
+    setReplyText('');
+    setReplyNote(null);
+    setFocusNotice(null);
     if (!selectedId) {
       setPeek(null);
       setPeekError(null);
@@ -269,9 +275,47 @@ export function App({ transport }: AppProps) {
       const res = await transport.focusSession(id);
       if (!res.focused) {
         setFocusNotice(res.fallback_reason || 'Could not focus Harness — copy the Workspace path or Session ID.');
+      } else if (res.note) {
+        setFocusNotice(res.note);
       }
     } catch (err) {
       setFocusNotice(err instanceof Error ? err.message : 'Unable to focus Harness');
+    }
+  }
+
+  async function handleSendMessage(e: Event) {
+    e.preventDefault();
+    if (!selectedSession) return;
+    const text = replyText.trim();
+    if (!text || replySending) return;
+    setReplySending(true);
+    setReplyNote(null);
+    try {
+      const res = await transport.sendMessage(selectedSession.id, text);
+      if (res.session) {
+        const updated = res.session;
+        prevStatesRef.current.set(updated.id, updated.state);
+        setSessions((prev) => {
+          const idx = prev.findIndex((s) => s.id === updated.id);
+          if (idx === -1) return [updated, ...prev];
+          const next = prev.slice();
+          next[idx] = updated;
+          return next;
+        });
+      }
+      if (res.sent) {
+        setReplyText('');
+        setReplyNote({ text: res.note || 'Sent.', isError: false });
+      } else {
+        setReplyNote({ text: res.fallback_reason || 'Could not send message.', isError: true });
+      }
+    } catch (err) {
+      setReplyNote({
+        text: err instanceof Error ? err.message : 'Unable to send message',
+        isError: true,
+      });
+    } finally {
+      setReplySending(false);
     }
   }
 
@@ -598,6 +642,59 @@ export function App({ transport }: AppProps) {
                   </div>
                 </div>
               )}
+
+              <div class="drawer-section">
+                <span class="drawer-label">
+                  {selectedSession.harness === 'claude'
+                    ? 'Reply to Claude Code Session'
+                    : selectedSession.harness === 'antigravity'
+                      ? 'Send Prompt to Antigravity'
+                      : 'Message Harness'}
+                </span>
+                <form class="reply-form" onSubmit={handleSendMessage}>
+                  <textarea
+                    class="reply-input"
+                    aria-label="Message text"
+                    placeholder={
+                      selectedSession.harness === 'claude'
+                        ? 'Send a follow-up prompt to this session...'
+                        : selectedSession.harness === 'antigravity'
+                          ? 'Opens a pre-filled prompt in Antigravity (new chat)...'
+                          : 'Direct messaging is unavailable for this Harness.'
+                    }
+                    value={replyText}
+                    disabled={replySending}
+                    onInput={(e) => setReplyText((e.target as HTMLTextAreaElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSendMessage(e);
+                      }
+                    }}
+                  />
+                  <div class="reply-row">
+                    <span class="reply-hint">
+                      {selectedSession.harness === 'claude'
+                        ? 'Runs claude --resume <id> -p'
+                        : selectedSession.harness === 'antigravity'
+                          ? 'Opens antigravity://open?prompt= (no external reply API)'
+                          : 'Enter to send'}
+                    </span>
+                    <button
+                      type="submit"
+                      class="btn btn-primary"
+                      disabled={replySending || replyText.trim() === ''}
+                    >
+                      {replySending ? 'Sending…' : 'Send'}
+                    </button>
+                  </div>
+                </form>
+                {replyNote && (
+                  <div class={replyNote.isError ? 'drawer-notice' : 'drawer-info'} role="status">
+                    {replyNote.text}
+                  </div>
+                )}
+              </div>
 
               <div class="drawer-section">
                 <span class="drawer-label">Workspace</span>

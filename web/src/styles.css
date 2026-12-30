@@ -658,3 +658,49 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.reply-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reply-input {
+  width: 100%;
+  min-height: 68px;
+  resize: vertical;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.reply-input:focus {
+  outline: none;
+  border-color: var(--working-accent);
+}
+
+.reply-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reply-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.drawer-info {
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: var(--working-soft);
+  color: #bae6fd;
+  padding: 7px 10px;
+  font-size: 12px;
+}

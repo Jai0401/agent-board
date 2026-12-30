@@ -14,6 +14,7 @@ import (
 	"github.com/jaimingodhani/agent-board/internal/adapter"
 	"github.com/jaimingodhani/agent-board/internal/board"
 	"github.com/jaimingodhani/agent-board/internal/focus"
+	"github.com/jaimingodhani/agent-board/internal/messenger"
 	"github.com/jaimingodhani/agent-board/internal/store"
 	"github.com/jaimingodhani/agent-board/internal/ui"
 )
@@ -68,20 +69,22 @@ func (b *broker) publish(name string, payload any) {
 
 // Config configures the HTTP/SSE Board server.
 type Config struct {
-	Store   *store.SQLiteStore
-	Clock   board.Clock
-	Focuser board.WindowFocuser
-	HomeDir string
+	Store     *store.SQLiteStore
+	Clock     board.Clock
+	Focuser   board.WindowFocuser
+	Messenger board.SessionMessenger
+	HomeDir   string
 }
 
 // Server serves the loopback HTTP/SSE API and embedded static UI.
 type Server struct {
-	store   *store.SQLiteStore
-	clock   board.Clock
-	focuser board.WindowFocuser
-	homeDir string
-	broker  *broker
-	mux     *http.ServeMux
+	store     *store.SQLiteStore
+	clock     board.Clock
+	focuser   board.WindowFocuser
+	messenger board.SessionMessenger
+	homeDir   string
+	broker    *broker
+	mux       *http.ServeMux
 }
 
 // New constructs a Server with the given dependencies.
@@ -94,17 +97,22 @@ func New(cfg Config) *Server {
 	if focuser == nil {
 		focuser = focus.New()
 	}
+	msgr := cfg.Messenger
+	if msgr == nil {
+		msgr = messenger.New()
+	}
 	home := strings.TrimSpace(cfg.HomeDir)
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
 	s := &Server{
-		store:   cfg.Store,
-		clock:   clk,
-		focuser: focuser,
-		homeDir: home,
-		broker:  newBroker(),
-		mux:     http.NewServeMux(),
+		store:     cfg.Store,
+		clock:     clk,
+		focuser:   focuser,
+		messenger: msgr,
+		homeDir:   home,
+		broker:    newBroker(),
+		mux:       http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -116,6 +124,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/clear-done", s.handleClearDone)
 	s.mux.HandleFunc("GET /api/sessions/{id}/peek", s.handlePeek)
 	s.mux.HandleFunc("POST /api/sessions/{id}/focus", s.handleFocus)
+	s.mux.HandleFunc("POST /api/sessions/{id}/message", s.handleSendMessage)
 	s.mux.HandleFunc("POST /api/sessions/{id}/ack", s.handleAck)
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDelete)
 	s.mux.HandleFunc("GET /api/import/discover", s.handleDiscoverImport)
@@ -337,7 +346,77 @@ func (s *Server) handleFocus(w http.ResponseWriter, r *http.Request) {
 		ParentApp:         sess.ParentApp,
 		ExternalSessionID: sess.ExternalSessionID,
 		Workspace:         sess.Workspace,
+		Title:             sess.Title,
 	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, err := s.store.GetSession(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid message JSON"})
+		return
+	}
+	msg := strings.TrimSpace(body.Message)
+	if msg == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message is required"})
+		return
+	}
+
+	onDone := func(runErr error) {
+		cur, getErr := s.store.GetSession(id)
+		if getErr != nil || cur == nil || cur.State != board.StateWorking {
+			return
+		}
+		stopSig := board.Signal{
+			Type:              board.SignalTurnStopped,
+			Harness:           cur.Harness,
+			ExternalSessionID: cur.ExternalSessionID,
+			StopReason:        "NO_TOOL_CALL",
+		}
+		if runErr != nil {
+			stopSig.StopReason = "ERROR"
+			stopSig.Preview = board.TruncateRunes(runErr.Error(), board.MaxPreviewRunes)
+		}
+		next := board.ApplySignal(cur, stopSig, s.clock.Now())
+		if saved, saveErr := s.store.UpsertSession(next); saveErr == nil {
+			s.broker.publish("session_upserted", saved)
+		}
+	}
+
+	res := s.messenger.Send(r.Context(), board.MessageTarget{
+		Harness:           sess.Harness,
+		ExternalSessionID: sess.ExternalSessionID,
+		Workspace:         sess.Workspace,
+		Message:           msg,
+	}, onDone)
+
+	if res.Sent && res.Mode == "resume_cli" {
+		turnSig := board.Signal{
+			Type:              board.SignalTurnStarted,
+			Harness:           sess.Harness,
+			ExternalSessionID: sess.ExternalSessionID,
+			Preview:           msg,
+		}
+		next := board.ApplySignal(sess, turnSig, s.clock.Now())
+		saved, saveErr := s.store.UpsertSession(next)
+		if saveErr == nil {
+			s.broker.publish("session_upserted", saved)
+			res.Session = &saved
+		}
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

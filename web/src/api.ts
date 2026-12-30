@@ -3,6 +3,7 @@ import type {
   BoardTransport,
   DiscoveredSession,
   FocusResult,
+  MessageResult,
   PeekResponse,
   Session,
   SessionsResponse,
@@ -32,6 +33,18 @@ export function createHttpTransport(baseUrl = ''): BoardTransport {
       });
       if (!res.ok) {
         throw new Error(`Failed to focus harness: ${res.status}`);
+      }
+      return res.json();
+    },
+
+    async sendMessage(id: string, message: string): Promise<MessageResult> {
+      const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(id)}/message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to send message: ${res.status}`);
       }
       return res.json();
     },

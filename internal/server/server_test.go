@@ -718,3 +718,102 @@ func TestTicket09_OnDemandImportDiscoveryExclusionAndSelectiveCommit(t *testing.
 	}
 }
 
+type spyMessenger struct {
+	calls  []board.MessageTarget
+	result board.MessageResult
+	onDone func(error)
+}
+
+func (m *spyMessenger) Send(_ context.Context, target board.MessageTarget, onDone func(error)) board.MessageResult {
+	m.calls = append(m.calls, target)
+	m.onDone = onDone
+	return m.result
+}
+
+func TestTicket10_SendMessageAndSessionFocusMetadata(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	dbPath := filepath.Join(t.TempDir(), "board.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	foc := &spyFocuser{result: board.FocusResult{Focused: true, TargetApp: "iTerm", Note: "Opened resume tab"}}
+	msg := &spyMessenger{result: board.MessageResult{Sent: true, Mode: "resume_cli", Note: "Sent to Claude Code."}}
+	srv := server.New(server.Config{Store: st, Clock: clk, Focuser: foc, Messenger: msg})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "m-cc-1",
+		Workspace:         "/repo/app",
+		Title:             "Fix auth",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessClaude,
+		ExternalSessionID: "m-cc-1",
+		StopReason:        "NO_TOOL_CALL",
+	})
+
+	// Focus forwards Title and returns Note
+	fReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/claude:m-cc-1/focus", nil)
+	fResp, err := http.DefaultClient.Do(fReq)
+	if err != nil {
+		t.Fatalf("POST focus: %v", err)
+	}
+	var fRes board.FocusResult
+	_ = json.NewDecoder(fResp.Body).Decode(&fRes)
+	fResp.Body.Close()
+	if len(foc.calls) != 1 || foc.calls[0].Title != "Fix auth" || fRes.Note != "Opened resume tab" {
+		t.Fatalf("unexpected focus result: calls=%+v res=%+v", foc.calls, fRes)
+	}
+
+	// Send message for Claude moves Needs Review -> Working immediately
+	body := strings.NewReader(`{"message":"Now add tests"}`)
+	mResp, err := http.Post(ts.URL+"/api/sessions/claude:m-cc-1/message", "application/json", body)
+	if err != nil {
+		t.Fatalf("POST message: %v", err)
+	}
+	var mRes board.MessageResult
+	_ = json.NewDecoder(mResp.Body).Decode(&mRes)
+	mResp.Body.Close()
+	if !mRes.Sent || mRes.Session == nil || mRes.Session.State != board.StateWorking {
+		t.Fatalf("expected working session after send, got %+v", mRes)
+	}
+
+	// Completion callback moves Working -> Needs Review
+	msg.onDone(nil)
+	if got := getSessions(t, ts.URL); got[0].State != board.StateNeedsReview {
+		t.Fatalf("expected needs_review after callback, got %+v", got[0])
+	}
+
+	// Antigravity compose_uri does not mutate session state
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalSessionStarted,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "m-ag-1",
+		Title:             "AG thread",
+	})
+	postSignal(t, ts.URL, board.Signal{
+		Type:              board.SignalTurnStopped,
+		Harness:           board.HarnessAntigravity,
+		ExternalSessionID: "m-ag-1",
+		StopReason:        "NO_TOOL_CALL",
+	})
+	msg.result = board.MessageResult{Sent: true, Mode: "compose_uri", Note: "Opened pre-filled prompt in Antigravity"}
+	agResp, err := http.Post(ts.URL+"/api/sessions/antigravity:m-ag-1/message", "application/json", strings.NewReader(`{"message":"hi"}`))
+	if err != nil {
+		t.Fatalf("POST ag message: %v", err)
+	}
+	var agRes board.MessageResult
+	_ = json.NewDecoder(agResp.Body).Decode(&agRes)
+	agResp.Body.Close()
+	if !agRes.Sent || agRes.Mode != "compose_uri" || agRes.Session != nil {
+		t.Fatalf("expected compose_uri with no state mutation, got %+v", agRes)
+	}
+}
+

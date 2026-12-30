@@ -54,7 +54,17 @@ export interface PeekResponse {
 export interface FocusResult {
   focused: boolean;
   target_app?: string;
+  copied?: string;
+  note?: string;
   fallback_reason?: string;
+}
+
+export interface MessageResult {
+  sent: boolean;
+  mode?: string;
+  note?: string;
+  fallback_reason?: string;
+  session?: Session;
 }
 
 export interface DiscoveredSession {
@@ -80,6 +90,7 @@ export interface BoardTransport {
   listSessions(): Promise<SessionsResponse>;
   peekSession(id: string): Promise<PeekResponse>;
   focusSession(id: string): Promise<FocusResult>;
+  sendMessage(id: string, message: string): Promise<MessageResult>;
   discoverImports(): Promise<DiscoveredSession[]>;
   importSessions(sessions: DiscoveredSession[]): Promise<Session[]>;
   ackSession(id: string): Promise<Session>;
