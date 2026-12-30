@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/adapter"
-	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/adapter"
+	"github.com/Jai0401/agent-board/internal/board"
 )
 
 // ImportOptions configures the on-demand CLI session importer.

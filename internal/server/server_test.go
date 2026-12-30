@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/board"
-	"github.com/jaimingodhani/agent-board/internal/server"
-	"github.com/jaimingodhani/agent-board/internal/store"
+	"github.com/Jai0401/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/server"
+	"github.com/Jai0401/agent-board/internal/store"
 )
 
 type fakeClock struct {

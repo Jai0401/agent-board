@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/board"
 )
 
 // OSFocuser activates native Harness windows and resumes specific sessions on macOS.

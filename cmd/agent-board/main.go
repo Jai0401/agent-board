@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/cli"
-	"github.com/jaimingodhani/agent-board/internal/server"
-	"github.com/jaimingodhani/agent-board/internal/store"
+	"github.com/Jai0401/agent-board/internal/cli"
+	"github.com/Jai0401/agent-board/internal/server"
+	"github.com/Jai0401/agent-board/internal/store"
 )
 
 func defaultDBPath() string {

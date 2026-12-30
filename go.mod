@@ -1,4 +1,4 @@
-module github.com/jaimingodhani/agent-board
+module github.com/Jai0401/agent-board
 
 go 1.26.0
 

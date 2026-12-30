@@ -6,4 +6,5 @@ internal/ui/dist/*
 *.db-wal
 *.db-shm
 *.bak.*
+.scratch/
 .DS_Store

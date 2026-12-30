@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/board"
 )
 
 // AntigravityAdapter translates Antigravity hooks.json payloads and transcripts.

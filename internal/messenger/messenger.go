@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/board"
 )
 
 // OSMessenger dispatches messages using documented Harness CLI/URI interfaces.

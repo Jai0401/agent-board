@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/adapter"
-	"github.com/jaimingodhani/agent-board/internal/board"
-	"github.com/jaimingodhani/agent-board/internal/focus"
-	"github.com/jaimingodhani/agent-board/internal/messenger"
-	"github.com/jaimingodhani/agent-board/internal/store"
-	"github.com/jaimingodhani/agent-board/internal/ui"
+	"github.com/Jai0401/agent-board/internal/adapter"
+	"github.com/Jai0401/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/focus"
+	"github.com/Jai0401/agent-board/internal/messenger"
+	"github.com/Jai0401/agent-board/internal/store"
+	"github.com/Jai0401/agent-board/internal/ui"
 )
 
 type sseEvent struct {

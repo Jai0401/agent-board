@@ -354,7 +354,7 @@ func uninstallClaude(path string, dryRun bool, now time.Time, out io.Writer) err
 
 func openCodePluginSource(home string, port int) string {
 	dbPath := filepath.Join(home, ".local", "share", "opencode", "opencode.db")
-	return fmt.Sprintf(`// Managed by agent-board (https://github.com/jaimingodhani/agent-board)
+	return fmt.Sprintf(`// Managed by agent-board (https://github.com/Jai0401/agent-board)
 const ENDPOINT = "http://127.0.0.1:%d/api/signals";
 const OPENCODE_DB = %q;
 

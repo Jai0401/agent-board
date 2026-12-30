@@ -10,7 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/Jai0401/agent-board/internal/board"
 )
 
 // OpenCodeAdapter bridges OpenCode plugin lifecycle events and its local SQLite session store.

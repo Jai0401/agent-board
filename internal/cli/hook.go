@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jaimingodhani/agent-board/internal/adapter"
+	"github.com/Jai0401/agent-board/internal/adapter"
 )
 
 const HookTimeout = 50 * time.Millisecond
