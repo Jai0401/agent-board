@@ -436,4 +436,28 @@ describe('Board UI — Ticket 01 & 02', () => {
       expect(screen.getByTestId('count-working').textContent).toBe('1');
     });
   });
+
+  it('shows inline opencode reply composer in Peek Drawer', async () => {
+    const oc = makeSession({
+      id: 'opencode:oc-1',
+      harness: 'opencode',
+      title: 'Add physics',
+      state: 'needs_review',
+    });
+    const stub = makeStubTransport([oc]);
+
+    render(<App transport={stub.transport} />);
+    fireEvent.click(await screen.findByText('Add physics'));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Session Peek' });
+    expect(within(dialog).getByText('Reply to OpenCode Session')).toBeTruthy();
+    expect(within(dialog).getByText('Runs opencode run --session <id>')).toBeTruthy();
+    const textarea = within(dialog).getByLabelText('Message text') as HTMLTextAreaElement;
+    fireEvent.input(textarea, { target: { value: 'Add pause key' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+
+    await waitFor(() => {
+      expect(stub.sendMessage).toHaveBeenCalledWith('opencode:oc-1', 'Add pause key');
+    });
+  });
 });

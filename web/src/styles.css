@@ -290,6 +290,11 @@ body,
   border-bottom-color: var(--ds-orange-900);
 }
 
+.pill[data-harness='opencode'].active {
+  color: var(--ds-green-900);
+  border-bottom-color: var(--ds-green-900);
+}
+
 /* Line-delimited status banners */
 .notice-bar {
   display: flex;
@@ -615,6 +620,10 @@ body,
   color: var(--ds-orange-900);
 }
 
+.badge-harness[data-harness='opencode'] {
+  color: var(--ds-green-900);
+}
+
 .badge-workspace {
   color: var(--ds-gray-900);
 }
@@ -858,6 +867,10 @@ body,
   box-shadow: inset 2px 0 0 var(--ds-orange-900);
 }
 
+.history-msg[data-role='assistant'][data-harness='opencode'] {
+  box-shadow: inset 2px 0 0 var(--ds-green-900);
+}
+
 .history-meta {
   display: flex;
   align-items: center;
@@ -887,6 +900,10 @@ body,
 
 .history-role[data-role='assistant'][data-harness='claude'] {
   color: var(--ds-orange-900);
+}
+
+.history-role[data-role='assistant'][data-harness='opencode'] {
+  color: var(--ds-green-900);
 }
 
 .history-content {

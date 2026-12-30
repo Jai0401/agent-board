@@ -40,9 +40,11 @@ type Adapter interface {
 func Registry() map[board.Harness]Adapter {
 	ag := AntigravityAdapter{}
 	cc := ClaudeAdapter{}
+	oc := OpenCodeAdapter{}
 	return map[board.Harness]Adapter{
 		ag.Name(): ag,
 		cc.Name(): cc,
+		oc.Name(): oc,
 	}
 }
 

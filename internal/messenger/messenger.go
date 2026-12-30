@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/jaimingodhani/agent-board/internal/board"
@@ -14,6 +15,32 @@ type OSMessenger struct{}
 
 func New() board.SessionMessenger {
 	return OSMessenger{}
+}
+
+func findExecutable(name string, fallbacks ...string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	for _, f := range fallbacks {
+		if info, err := os.Stat(f); err == nil && !info.IsDir() {
+			return f, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func runAsyncCLI(cmd *exec.Cmd, workspace string, onDone func(err error)) {
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		if info, statErr := os.Stat(ws); statErr == nil && info.IsDir() {
+			cmd.Dir = ws
+		}
+	}
+	go func() {
+		runErr := cmd.Run()
+		if onDone != nil {
+			onDone(runErr)
+		}
+	}()
 }
 
 func (OSMessenger) Send(_ context.Context, target board.MessageTarget, onDone func(err error)) board.MessageResult {
@@ -27,7 +54,7 @@ func (OSMessenger) Send(_ context.Context, target board.MessageTarget, onDone fu
 
 	switch target.Harness {
 	case board.HarnessClaude:
-		claudeBin, err := exec.LookPath("claude")
+		claudeBin, err := findExecutable("claude")
 		if err != nil {
 			return board.MessageResult{
 				Sent:           false,
@@ -35,21 +62,31 @@ func (OSMessenger) Send(_ context.Context, target board.MessageTarget, onDone fu
 			}
 		}
 		cmd := exec.Command(claudeBin, "--resume", target.ExternalSessionID, "-p", msg)
-		if ws := strings.TrimSpace(target.Workspace); ws != "" {
-			if info, statErr := os.Stat(ws); statErr == nil && info.IsDir() {
-				cmd.Dir = ws
-			}
-		}
-		go func() {
-			runErr := cmd.Run()
-			if onDone != nil {
-				onDone(runErr)
-			}
-		}()
+		runAsyncCLI(cmd, target.Workspace, onDone)
 		return board.MessageResult{
 			Sent: true,
 			Mode: "resume_cli",
 			Note: "Sent follow-up turn to Claude Code session.",
+		}
+
+	case board.HarnessOpenCode:
+		var fallbacks []string
+		if home, err := os.UserHomeDir(); err == nil {
+			fallbacks = append(fallbacks, filepath.Join(home, ".opencode", "bin", "opencode"))
+		}
+		ocBin, err := findExecutable("opencode", fallbacks...)
+		if err != nil {
+			return board.MessageResult{
+				Sent:           false,
+				FallbackReason: "opencode CLI not found in PATH.",
+			}
+		}
+		cmd := exec.Command(ocBin, "run", "--session", target.ExternalSessionID, msg)
+		runAsyncCLI(cmd, target.Workspace, onDone)
+		return board.MessageResult{
+			Sent: true,
+			Mode: "resume_cli",
+			Note: "Sent follow-up turn to OpenCode session.",
 		}
 
 	case board.HarnessAntigravity:

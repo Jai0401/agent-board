@@ -800,9 +800,13 @@ export function App({ transport }: AppProps) {
 
                   <div class="drawer-section">
                     <span class="drawer-label">
-                      {selectedSession.harness === 'claude' ? 'Reply to Claude Code Session' : 'Direct Reply'}
+                      {selectedSession.harness === 'claude'
+                        ? 'Reply to Claude Code Session'
+                        : selectedSession.harness === 'opencode'
+                          ? 'Reply to OpenCode Session'
+                          : 'Direct Reply'}
                     </span>
-                    {selectedSession.harness === 'claude' ? (
+                    {selectedSession.harness === 'claude' || selectedSession.harness === 'opencode' ? (
                       <>
                         <form class="reply-form" onSubmit={handleSendMessage}>
                           <textarea
@@ -820,7 +824,11 @@ export function App({ transport }: AppProps) {
                             }}
                           />
                           <div class="reply-row">
-                            <span class="reply-hint">Runs claude --resume &lt;id&gt; -p</span>
+                            <span class="reply-hint">
+                              {selectedSession.harness === 'opencode'
+                                ? 'Runs opencode run --session <id>'
+                                : 'Runs claude --resume <id> -p'}
+                            </span>
                             <button
                               type="submit"
                               class="btn btn-primary"
@@ -1097,7 +1105,7 @@ export function App({ transport }: AppProps) {
             <div class="drawer-header">
               <div>
                 <h2 class="drawer-title">Import Sessions</h2>
-                <span class="header-meta">Recent local Antigravity and Claude Code sessions</span>
+                <span class="header-meta">Recent local Antigravity, Claude Code, and OpenCode sessions</span>
               </div>
               <button
                 type="button"

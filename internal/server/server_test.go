@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -891,6 +892,151 @@ func TestTicket10_SendMessageAndSessionFocusMetadata(t *testing.T) {
 	agResp.Body.Close()
 	if agRes.Sent || agRes.Session != nil || !strings.Contains(agRes.FallbackReason, "Antigravity") {
 		t.Fatalf("expected unsupported fallback with no state mutation, got %+v", agRes)
+	}
+}
+
+func TestTicket11_OpenCodeSQLiteDiscoverPeekAndReply(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+
+	ocDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(ocDir, 0o755); err != nil {
+		t.Fatalf("mkdir opencode: %v", err)
+	}
+	ocDBPath := filepath.Join(ocDir, "opencode.db")
+	ocDB, err := sql.Open("sqlite", ocDBPath)
+	if err != nil {
+		t.Fatalf("open fixture opencode.db: %v", err)
+	}
+	schema := `
+CREATE TABLE session (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	parent_id TEXT,
+	slug TEXT NOT NULL,
+	directory TEXT NOT NULL,
+	title TEXT NOT NULL,
+	version TEXT NOT NULL,
+	time_created INTEGER NOT NULL,
+	time_updated INTEGER NOT NULL,
+	time_archived INTEGER,
+	model TEXT,
+	tokens_input INTEGER DEFAULT 0,
+	tokens_output INTEGER DEFAULT 0
+);
+CREATE TABLE message (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	time_created INTEGER NOT NULL,
+	time_updated INTEGER NOT NULL,
+	data TEXT NOT NULL
+);
+CREATE TABLE part (
+	id TEXT PRIMARY KEY,
+	message_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	time_created INTEGER NOT NULL,
+	time_updated INTEGER NOT NULL,
+	data TEXT NOT NULL
+);`
+	if _, err := ocDB.Exec(schema); err != nil {
+		t.Fatalf("schema opencode.db: %v", err)
+	}
+	// Parent session + child subagent session
+	_, err = ocDB.Exec(
+		`INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, model, tokens_input, tokens_output) VALUES
+		('ses_parent', 'p1', NULL, 's1', '/repo/game', 'Add physics loop', '2.3.0', ?, ?, 'minimax-m3', 500, 120),
+		('ses_child', 'p1', 'ses_parent', 's2', '/repo/game', 'Subtask', '2.3.0', ?, ?, 'minimax-m3', 50, 10)`,
+		nowMs-10000, nowMs, nowMs-5000, nowMs-1000,
+	)
+	if err != nil {
+		t.Fatalf("insert sessions: %v", err)
+	}
+	_, err = ocDB.Exec(
+		`INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES
+		('m1', 'ses_parent', ?, ?, '{"role":"user","model":{"modelID":"minimax-m3"}}'),
+		('m2', 'ses_parent', ?, ?, '{"role":"assistant","modelID":"minimax-m3","tokens":{"input":500,"output":120}}')`,
+		nowMs-9000, nowMs-9000, nowMs-8000, nowMs-8000,
+	)
+	if err != nil {
+		t.Fatalf("insert messages: %v", err)
+	}
+	_, err = ocDB.Exec(
+		`INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES
+		('p1', 'm1', 'ses_parent', ?, ?, '{"type":"text","text":"Implement fixed timestep"}'),
+		('p2', 'm2', 'ses_parent', ?, ?, '{"type":"tool","tool":"edit","state":{"input":{"filePath":"/repo/game/loop.ts"}}}'),
+		('p3', 'm2', 'ses_parent', ?, ?, '{"type":"text","text":"Added 60fps accumulator loop."}')`,
+		nowMs-9000, nowMs-9000, nowMs-8500, nowMs-8500, nowMs-8000, nowMs-8000,
+	)
+	if err != nil {
+		t.Fatalf("insert parts: %v", err)
+	}
+	_ = ocDB.Close()
+
+	clk := newFakeClock(now)
+	st, err := store.Open(filepath.Join(t.TempDir(), "board.db"))
+	if err != nil {
+		t.Fatalf("open board db: %v", err)
+	}
+	defer st.Close()
+	msg := &spyMessenger{result: board.MessageResult{Sent: true, Mode: "resume_cli", Note: "Sent to OpenCode."}}
+	srv := server.New(server.Config{Store: st, Clock: clk, HomeDir: home, Messenger: msg})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Discover includes parent OpenCode session and excludes child subagent session
+	resp, err := http.Get(ts.URL + "/api/import/discover?hours=0")
+	if err != nil {
+		t.Fatalf("GET discover: %v", err)
+	}
+	var disc struct {
+		Sessions []board.DiscoveredSession `json:"sessions"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&disc)
+	resp.Body.Close()
+
+	if len(disc.Sessions) != 1 || disc.Sessions[0].ID != "opencode:ses_parent" || disc.Sessions[0].WorkspaceName != "game" || disc.Sessions[0].TurnCount != 1 {
+		t.Fatalf("unexpected opencode discover result: %+v", disc.Sessions)
+	}
+
+	// Import and Peek full trail
+	body, _ := json.Marshal(map[string]any{"sessions": disc.Sessions})
+	impResp, err := http.Post(ts.URL+"/api/import", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST import: %v", err)
+	}
+	impResp.Body.Close()
+
+	peekResp, err := http.Get(ts.URL + "/api/sessions/opencode:ses_parent/peek")
+	if err != nil {
+		t.Fatalf("GET peek: %v", err)
+	}
+	var peek board.PeekResponse
+	_ = json.NewDecoder(peekResp.Body).Decode(&peek)
+	peekResp.Body.Close()
+
+	if !peek.Transcript.Available || len(peek.Transcript.Messages) != 2 || peek.Transcript.ToolCallCount != 1 || peek.Transcript.InputTokens != 500 || peek.Transcript.OutputTokens != 120 {
+		t.Fatalf("unexpected opencode peek: %+v", peek.Transcript)
+	}
+	if len(peek.Transcript.FilesTouched) != 1 || peek.Transcript.FilesTouched[0] != "/repo/game/loop.ts" {
+		t.Fatalf("expected /repo/game/loop.ts in files_touched, got %v", peek.Transcript.FilesTouched)
+	}
+
+	// Direct reply moves session to Working then back to Needs Review on completion
+	mResp, err := http.Post(ts.URL+"/api/sessions/opencode:ses_parent/message", "application/json", strings.NewReader(`{"message":"Add pause toggle"}`))
+	if err != nil {
+		t.Fatalf("POST message: %v", err)
+	}
+	var mRes board.MessageResult
+	_ = json.NewDecoder(mResp.Body).Decode(&mRes)
+	mResp.Body.Close()
+	if !mRes.Sent || mRes.Session == nil || mRes.Session.State != board.StateWorking {
+		t.Fatalf("expected working after opencode message, got %+v", mRes)
+	}
+	msg.onDone(nil)
+	if got := getSessions(t, ts.URL); got[0].State != board.StateNeedsReview {
+		t.Fatalf("expected needs_review after callback, got %+v", got[0])
 	}
 }
 

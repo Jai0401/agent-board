@@ -11,6 +11,7 @@ type Harness string
 const (
 	HarnessAntigravity Harness = "antigravity"
 	HarnessClaude      Harness = "claude"
+	HarnessOpenCode    Harness = "opencode"
 	HarnessGeneric     Harness = "generic"
 )
 

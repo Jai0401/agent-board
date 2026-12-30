@@ -36,12 +36,78 @@ func copyToClipboard(ctx context.Context, text string) bool {
 	return cmd.Run() == nil
 }
 
-func claudeResumeCommand(workspace, sessionID string) string {
-	resume := "claude --resume " + shellQuote(strings.TrimSpace(sessionID))
+func buildResumeCommand(workspace, baseCmd, sessionID string) string {
+	resume := baseCmd + " " + shellQuote(strings.TrimSpace(sessionID))
 	if ws := strings.TrimSpace(workspace); ws != "" {
 		return "cd " + shellQuote(ws) + " && " + resume
 	}
 	return resume
+}
+
+func focusTerminalResume(ctx context.Context, parentApp, cmdStr string) board.FocusResult {
+	app := strings.TrimSpace(parentApp)
+
+	if app == "iTerm" {
+		script := fmt.Sprintf(`tell application "iTerm"
+	activate
+	if (count of windows) = 0 then
+		create window with default profile
+	else
+		tell current window to create tab with default profile
+	end if
+	tell current session of current window to write text %s
+end tell`, appleScriptString(cmdStr))
+		if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err == nil {
+			return board.FocusResult{
+				Focused:   true,
+				TargetApp: "iTerm",
+				Note:      fmt.Sprintf("Opened iTerm tab running `%s`.", cmdStr),
+			}
+		}
+	}
+
+	if app == "Terminal" || app == "" {
+		script := fmt.Sprintf(`tell application "Terminal"
+	activate
+	do script %s
+end tell`, appleScriptString(cmdStr))
+		if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err == nil {
+			return board.FocusResult{
+				Focused:   true,
+				TargetApp: "Terminal",
+				Note:      fmt.Sprintf("Opened Terminal running `%s`.", cmdStr),
+			}
+		}
+	}
+
+	if app != "" {
+		if err := exec.CommandContext(ctx, "open", "-a", app).Run(); err == nil {
+			copied := ""
+			note := fmt.Sprintf("Focused %s.", app)
+			if copyToClipboard(ctx, cmdStr) {
+				copied = cmdStr
+				note = fmt.Sprintf("Focused %s and copied `%s` to clipboard.", app, cmdStr)
+			}
+			return board.FocusResult{
+				Focused:   true,
+				TargetApp: app,
+				Copied:    copied,
+				Note:      note,
+			}
+		}
+	}
+
+	if copyToClipboard(ctx, cmdStr) {
+		return board.FocusResult{
+			Focused:        false,
+			Copied:         cmdStr,
+			FallbackReason: fmt.Sprintf("Could not launch terminal — copied `%s` to clipboard.", cmdStr),
+		}
+	}
+	return board.FocusResult{
+		Focused:        false,
+		FallbackReason: "No originating terminal recorded — copy the Workspace path or Session ID.",
+	}
 }
 
 func (OSFocuser) Focus(ctx context.Context, target board.FocusTarget) board.FocusResult {
@@ -79,70 +145,10 @@ func (OSFocuser) Focus(ctx context.Context, target board.FocusTarget) board.Focu
 		}
 
 	case board.HarnessClaude:
-		cmdStr := claudeResumeCommand(target.Workspace, target.ExternalSessionID)
-		app := strings.TrimSpace(target.ParentApp)
+		return focusTerminalResume(ctx, target.ParentApp, buildResumeCommand(target.Workspace, "claude --resume", target.ExternalSessionID))
 
-		if app == "iTerm" {
-			script := fmt.Sprintf(`tell application "iTerm"
-	activate
-	if (count of windows) = 0 then
-		create window with default profile
-	else
-		tell current window to create tab with default profile
-	end if
-	tell current session of current window to write text %s
-end tell`, appleScriptString(cmdStr))
-			if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err == nil {
-				return board.FocusResult{
-					Focused:   true,
-					TargetApp: "iTerm",
-					Note:      fmt.Sprintf("Opened iTerm tab running `%s`.", cmdStr),
-				}
-			}
-		}
-
-		if app == "Terminal" || app == "" {
-			script := fmt.Sprintf(`tell application "Terminal"
-	activate
-	do script %s
-end tell`, appleScriptString(cmdStr))
-			if err := exec.CommandContext(ctx, "osascript", "-e", script).Run(); err == nil {
-				return board.FocusResult{
-					Focused:   true,
-					TargetApp: "Terminal",
-					Note:      fmt.Sprintf("Opened Terminal running `%s`.", cmdStr),
-				}
-			}
-		}
-
-		if app != "" {
-			if err := exec.CommandContext(ctx, "open", "-a", app).Run(); err == nil {
-				copied := ""
-				note := fmt.Sprintf("Focused %s.", app)
-				if copyToClipboard(ctx, cmdStr) {
-					copied = cmdStr
-					note = fmt.Sprintf("Focused %s and copied `%s` to clipboard.", app, cmdStr)
-				}
-				return board.FocusResult{
-					Focused:   true,
-					TargetApp: app,
-					Copied:    copied,
-					Note:      note,
-				}
-			}
-		}
-
-		if copyToClipboard(ctx, cmdStr) {
-			return board.FocusResult{
-				Focused:        false,
-				Copied:         cmdStr,
-				FallbackReason: fmt.Sprintf("Could not launch terminal — copied `%s` to clipboard.", cmdStr),
-			}
-		}
-		return board.FocusResult{
-			Focused:        false,
-			FallbackReason: "No originating terminal recorded — copy the Workspace path or Session ID.",
-		}
+	case board.HarnessOpenCode:
+		return focusTerminalResume(ctx, target.ParentApp, buildResumeCommand(target.Workspace, "opencode --session", target.ExternalSessionID))
 
 	default:
 		app := strings.TrimSpace(target.ParentApp)

@@ -343,3 +343,68 @@ func TestTicket09_CLIImportDiscoversAndImports(t *testing.T) {
 		t.Fatalf("expected cli-ag-1 imported, got %+v", got)
 	}
 }
+
+func TestTicket11_OpenCodeHookAndPluginInstallUninstall(t *testing.T) {
+	ts := startBoardServer(t)
+	port := serverPort(t, ts.URL)
+
+	run := func(payload string) {
+		var out bytes.Buffer
+		code := cli.RunHook(cli.HookOptions{
+			Harness: "opencode",
+			Port:    port,
+			Stdin:   strings.NewReader(payload),
+			Stdout:  &out,
+			Env:     adapter.HookEnv{TermProgram: "ghostty"},
+		})
+		if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+			t.Fatalf("expected fail-open code=0 stdout={}, got code=%d out=%q", code, out.String())
+		}
+	}
+
+	run(`{"type":"session.created","sessionID":"oc-1","directory":"/repo/game","title":"Build level"}`)
+	got := listSessions(t, ts.URL)
+	if len(got) != 1 || got[0].Harness != board.HarnessOpenCode || got[0].ParentApp != "Ghostty" || got[0].State != board.StateWorking {
+		t.Fatalf("unexpected opencode session: %+v", got)
+	}
+
+	run(`{"type":"tool.execute.before","sessionID":"oc-1","tool":"bash"}`)
+	if got := listSessions(t, ts.URL); got[0].ActiveTool != "bash" {
+		t.Fatalf("expected active tool bash, got %+v", got[0])
+	}
+
+	run(`{"type":"permission.asked","sessionID":"oc-1","message":"Allow bash?"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsInput || got[0].Preview != "Allow bash?" {
+		t.Fatalf("expected needs_input on permission.asked, got %+v", got[0])
+	}
+
+	run(`{"type":"session.created","sessionID":"oc-sub","parentID":"oc-1","title":"Explorer"}`)
+	run(`{"type":"session.idle","sessionID":"oc-sub","parentID":"oc-1"}`)
+	if got := listSessions(t, ts.URL); len(got) != 1 || got[0].TotalSubagents != 1 || got[0].ActiveSubagents != 0 {
+		t.Fatalf("expected opencode subagent rollup on parent, got %+v", got)
+	}
+
+	run(`{"type":"session.idle","sessionID":"oc-1"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsReview {
+		t.Fatalf("expected needs_review on session.idle, got %+v", got[0])
+	}
+
+	// Verify plugin install / idempotency / uninstall
+	home := t.TempDir()
+	pluginPath := filepath.Join(home, ".config", "opencode", "plugins", "agent-board.js")
+	fixedNow := func() time.Time { return time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC) }
+	opts := cli.InstallOptions{HomeDir: home, Binary: "/opt/agent-board", Port: 4242, Now: fixedNow, Stdout: &bytes.Buffer{}}
+	if err := cli.Install(opts); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	raw, err := os.ReadFile(pluginPath)
+	if err != nil || !strings.Contains(string(raw), `harness: "opencode"`) || !strings.Contains(string(raw), "http://127.0.0.1:4242/api/signals") {
+		t.Fatalf("unexpected opencode plugin: err=%v content=%s", err, raw)
+	}
+	if err := cli.Uninstall(opts); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if _, err := os.Stat(pluginPath); !os.IsNotExist(err) {
+		t.Fatalf("expected opencode plugin removed on uninstall")
+	}
+}

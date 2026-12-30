@@ -57,7 +57,7 @@ func (o InstallOptions) resolve() (home, bin string, port int, out io.Writer, no
 	return home, bin, port, out, now, nil
 }
 
-// Install idempotently merges Agent Board hooks into Antigravity and Claude Code configs.
+// Install idempotently merges Agent Board hooks into Antigravity, Claude Code, and OpenCode configs.
 func Install(opts InstallOptions) error {
 	home, bin, port, out, now, err := opts.resolve()
 	if err != nil {
@@ -65,6 +65,7 @@ func Install(opts InstallOptions) error {
 	}
 	agPath := filepath.Join(home, ".gemini", "config", "hooks.json")
 	ccPath := filepath.Join(home, ".claude", "settings.json")
+	ocPath := filepath.Join(home, ".config", "opencode", "plugins", "agent-board.js")
 
 	if err := installAntigravity(agPath, bin, port, opts.DryRun, now, out); err != nil {
 		return err
@@ -72,10 +73,13 @@ func Install(opts InstallOptions) error {
 	if err := installClaude(ccPath, bin, port, opts.DryRun, now, out); err != nil {
 		return err
 	}
+	if err := installOpenCode(ocPath, home, port, opts.DryRun, now, out); err != nil {
+		return err
+	}
 	return nil
 }
 
-// Uninstall removes only Agent Board-managed hooks from Antigravity and Claude Code configs.
+// Uninstall removes only Agent Board-managed hooks/plugins from Antigravity, Claude Code, and OpenCode.
 func Uninstall(opts InstallOptions) error {
 	home, _, _, out, now, err := opts.resolve()
 	if err != nil {
@@ -83,11 +87,15 @@ func Uninstall(opts InstallOptions) error {
 	}
 	agPath := filepath.Join(home, ".gemini", "config", "hooks.json")
 	ccPath := filepath.Join(home, ".claude", "settings.json")
+	ocPath := filepath.Join(home, ".config", "opencode", "plugins", "agent-board.js")
 
 	if err := uninstallAntigravity(agPath, opts.DryRun, now, out); err != nil {
 		return err
 	}
 	if err := uninstallClaude(ccPath, opts.DryRun, now, out); err != nil {
+		return err
+	}
+	if err := uninstallOpenCode(ocPath, opts.DryRun, now, out); err != nil {
 		return err
 	}
 	return nil
@@ -342,4 +350,147 @@ func uninstallClaude(path string, dryRun bool, now time.Time, out io.Writer) err
 		obj["hooks"] = hooksMap
 	}
 	return writeJSONWithBackup(path, obj, true, dryRun, now, out, "removed hooks from")
+}
+
+func openCodePluginSource(home string, port int) string {
+	dbPath := filepath.Join(home, ".local", "share", "opencode", "opencode.db")
+	return fmt.Sprintf(`// Managed by agent-board (https://github.com/jaimingodhani/agent-board)
+const ENDPOINT = "http://127.0.0.1:%d/api/signals";
+const OPENCODE_DB = %q;
+
+function post(signal) {
+  try {
+    fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(signal),
+      signal: AbortSignal.timeout(50),
+    }).catch(() => {});
+  } catch {}
+}
+
+export const AgentBoardPlugin = async ({ directory }) => {
+  const parentApp = process.env.TERM_PROGRAM || "";
+  const base = (sessionID) => ({
+    harness: "opencode",
+    session_id: sessionID,
+    workspace: directory || "",
+    transcript_path: sessionID ? OPENCODE_DB + "#" + sessionID : "",
+    parent_app: parentApp,
+  });
+
+  return {
+    event: async ({ event }) => {
+      if (!event || !event.type) return;
+      const p = event.properties || {};
+      const info = p.info || {};
+      const sessionID = p.sessionID || info.id || "";
+      if (!sessionID) return;
+      const parentID = info.parentID || p.parentID || "";
+
+      switch (event.type) {
+        case "session.created":
+          if (parentID) {
+            post({ ...base(parentID), type: "subagent_started", parent_session_id: parentID, subagent_id: sessionID, subagent_role: info.title || "" });
+          } else {
+            post({ ...base(sessionID), type: "session_started", title: info.title || "" });
+          }
+          break;
+        case "session.status": {
+          const st = p.status && typeof p.status === "object" ? p.status.type : p.status;
+          if (st === "busy" || st === "retry") {
+            post({ ...base(sessionID), type: "turn_started" });
+          } else if (st === "idle") {
+            post({ ...base(sessionID), type: "turn_stopped", stop_reason: "NO_TOOL_CALL" });
+          }
+          break;
+        }
+        case "permission.asked":
+        case "permission.updated":
+          post({ ...base(sessionID), type: "input_needed", preview: p.title || p.message || "Permission required" });
+          break;
+        case "session.error":
+          post({ ...base(sessionID), type: "input_needed", preview: (p.error && p.error.message) || String(p.error || "Session error") });
+          break;
+        case "session.idle":
+          if (parentID) {
+            post({ ...base(parentID), type: "subagent_finished", parent_session_id: parentID, subagent_id: sessionID });
+          } else {
+            post({ ...base(sessionID), type: "turn_stopped", stop_reason: "NO_TOOL_CALL" });
+          }
+          break;
+        case "session.deleted":
+          post({ ...base(sessionID), type: "session_ended" });
+          break;
+      }
+    },
+    "tool.execute.before": async (input) => {
+      if (!input || !input.sessionID) return;
+      post({ ...base(input.sessionID), type: "tool_started", tool_name: input.tool || "" });
+    },
+    "tool.execute.after": async (input) => {
+      if (!input || !input.sessionID) return;
+      post({ ...base(input.sessionID), type: "tool_finished", tool_name: input.tool || "" });
+    },
+  };
+};
+
+export default AgentBoardPlugin;
+`, port, dbPath)
+}
+
+func installOpenCode(path, home string, port int, dryRun bool, now time.Time, out io.Writer) error {
+	content := openCodePluginSource(home, port)
+	if dryRun {
+		fmt.Fprintf(out, "[dry-run] updated %s\n%s", path, content)
+		return nil
+	}
+	prev, err := os.ReadFile(path)
+	if err == nil {
+		if string(prev) == content {
+			fmt.Fprintf(out, "unchanged %s\n", path)
+			return nil
+		}
+		backup := fmt.Sprintf("%s.bak.%s", path, now.UTC().Format("20060102-150405"))
+		if bErr := os.WriteFile(backup, prev, 0o600); bErr != nil {
+			return fmt.Errorf("write backup %s: %w", backup, bErr)
+		}
+		fmt.Fprintf(out, "backup %s\n", backup)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else {
+		if mErr := os.MkdirAll(filepath.Dir(path), 0o755); mErr != nil {
+			return mErr
+		}
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "updated %s\n", path)
+	return nil
+}
+
+func uninstallOpenCode(path string, dryRun bool, now time.Time, out io.Writer) error {
+	prev, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(out, "skip %s (not found)\n", path)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if dryRun {
+		fmt.Fprintf(out, "[dry-run] remove %s\n", path)
+		return nil
+	}
+	backup := fmt.Sprintf("%s.bak.%s", path, now.UTC().Format("20060102-150405"))
+	if bErr := os.WriteFile(backup, prev, 0o600); bErr != nil {
+		return fmt.Errorf("write backup %s: %w", backup, bErr)
+	}
+	fmt.Fprintf(out, "backup %s\n", backup)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "removed %s\n", path)
+	return nil
 }
