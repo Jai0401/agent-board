@@ -4,10 +4,10 @@
 
 **Blocked by:** 01: Walking Skeleton — Live Signal to 4-Column Board
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Piping Antigravity `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop` stdin JSON payloads into `agent-board hook antigravity` posts the expected canonical Signals to `POST /api/signals` and moves the Card cleanly through `Working`, `Needs Input`, `Needs Review`, and `Done`.
-- [ ] Antigravity `PreToolUse` for `ask_question` emits `input_needed` (`Needs Input`), while other tools (e.g. `run_command`) emit `tool_started` (`Working`) without heuristic timeout promotion.
-- [ ] Antigravity `Stop` maps `NO_TOOL_CALL` to `Needs Review`, `ERROR` to `Needs Input`, and `USER_CANCELED` to `Done`.
-- [ ] When the daemon is stopped, unreachable, or slower than the ~50ms timeout, `agent-board hook antigravity` still outputs valid `{}` to stdout and exits with code `0` within milliseconds.
-- [ ] Establishes the CLI Boundary test seam verifying payload translation and fail-open behavior against a local test HTTP server and an unreachable/slow endpoint.
+- [x] Piping Antigravity `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop` stdin JSON payloads into `agent-board hook antigravity` posts the expected canonical Signals to `POST /api/signals` and moves the Card cleanly through `Working`, `Needs Input`, `Needs Review`, and `Done`.
+- [x] Antigravity `PreToolUse` for `ask_question` emits `input_needed` (`Needs Input`), while other tools (e.g. `run_command`) emit `tool_started` (`Working`) without heuristic timeout promotion.
+- [x] Antigravity `Stop` maps `NO_TOOL_CALL` to `Needs Review`, `ERROR` to `Needs Input`, and `USER_CANCELED` to `Done`.
+- [x] When the daemon is stopped, unreachable, or slower than the ~50ms timeout, `agent-board hook antigravity` still outputs valid `{}` to stdout and exits with code `0` within milliseconds.
+- [x] Establishes the CLI Boundary test seam verifying payload translation and fail-open behavior against a local test HTTP server and an unreachable/slow endpoint.

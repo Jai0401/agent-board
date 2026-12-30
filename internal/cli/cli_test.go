@@ -1,0 +1,152 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jaimingodhani/agent-board/internal/board"
+	"github.com/jaimingodhani/agent-board/internal/cli"
+	"github.com/jaimingodhani/agent-board/internal/server"
+	"github.com/jaimingodhani/agent-board/internal/store"
+)
+
+func serverPort(t *testing.T, rawURL string) int {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("parse URL: %v", err)
+	}
+	p, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+	return p
+}
+
+func startBoardServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "board.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	srv := server.New(server.Config{Store: st})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func listSessions(t *testing.T, baseURL string) []board.Session {
+	t.Helper()
+	resp, err := http.Get(baseURL + "/api/sessions")
+	if err != nil {
+		t.Fatalf("GET /api/sessions: %v", err)
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Sessions []board.Session `json:"sessions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return payload.Sessions
+}
+
+func TestTicket04_AntigravityHookTranslations(t *testing.T) {
+	ts := startBoardServer(t)
+	port := serverPort(t, ts.URL)
+
+	run := func(payload string) {
+		var out bytes.Buffer
+		code := cli.RunHook(cli.HookOptions{
+			Harness: "antigravity",
+			Port:    port,
+			Stdin:   strings.NewReader(payload),
+			Stdout:  &out,
+		})
+		if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+			t.Fatalf("expected code=0 stdout={}, got code=%d stdout=%q", code, out.String())
+		}
+	}
+
+	run(`{"hookEventName":"SessionStart","conversationId":"ag-1","workspacePaths":["/repo/app"],"modelName":"neon","lastUserInput":"Build board"}`)
+	if got := listSessions(t, ts.URL); len(got) != 1 || got[0].State != board.StateWorking || got[0].WorkspaceName != "app" {
+		t.Fatalf("after SessionStart expected working in app, got %+v", got)
+	}
+
+	run(`{"hookEventName":"PreToolUse","conversationId":"ag-1","toolCall":{"name":"run_command"}}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateWorking || got[0].ActiveTool != "run_command" {
+		t.Fatalf("after PreToolUse run_command expected working+tool, got %+v", got[0])
+	}
+
+	run(`{"hookEventName":"PostToolUse","conversationId":"ag-1","toolCall":{"name":"run_command"}}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateWorking || got[0].ActiveTool != "" {
+		t.Fatalf("after PostToolUse expected cleared tool, got %+v", got[0])
+	}
+
+	run(`{"hookEventName":"PreToolUse","conversationId":"ag-1","toolCall":{"name":"ask_question"}}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsInput {
+		t.Fatalf("after ask_question expected needs_input, got %+v", got[0])
+	}
+
+	run(`{"hookEventName":"Stop","conversationId":"ag-1","terminationReason":"NO_TOOL_CALL"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsReview {
+		t.Fatalf("after Stop NO_TOOL_CALL expected needs_review, got %+v", got[0])
+	}
+
+	run(`{"hookEventName":"Stop","conversationId":"ag-1","terminationReason":"ERROR","error":"boom"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateNeedsInput || got[0].Preview != "boom" {
+		t.Fatalf("after Stop ERROR expected needs_input+boom, got %+v", got[0])
+	}
+
+	run(`{"hookEventName":"Stop","conversationId":"ag-1","terminationReason":"USER_CANCELED"}`)
+	if got := listSessions(t, ts.URL); got[0].State != board.StateDone {
+		t.Fatalf("after Stop USER_CANCELED expected done, got %+v", got[0])
+	}
+}
+
+func TestTicket04_HookFailOpenOfflineAndSlow(t *testing.T) {
+	// Closed port (offline daemon)
+	var out bytes.Buffer
+	code := cli.RunHook(cli.HookOptions{
+		Harness: "antigravity",
+		Port:    59999,
+		Stdin:   strings.NewReader(`{"hookEventName":"SessionStart","conversationId":"off-1"}`),
+		Stdout:  &out,
+	})
+	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+		t.Fatalf("offline hook must fail open: code=%d out=%q", code, out.String())
+	}
+
+	// Slow server (>200ms) must time out cleanly within ~50ms
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(250 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slow.Close()
+
+	out.Reset()
+	start := time.Now()
+	code = cli.RunHook(cli.HookOptions{
+		Harness: "antigravity",
+		Port:    serverPort(t, slow.URL),
+		Stdin:   strings.NewReader(`{"hookEventName":"PreInvocation","conversationId":"slow-1"}`),
+		Stdout:  &out,
+		Timeout: 50 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+		t.Fatalf("slow hook must fail open: code=%d out=%q", code, out.String())
+	}
+	if elapsed > 180*time.Millisecond {
+		t.Fatalf("slow hook took too long: %v", elapsed)
+	}
+}

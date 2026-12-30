@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jaimingodhani/agent-board/internal/cli"
 	"github.com/jaimingodhani/agent-board/internal/server"
 	"github.com/jaimingodhani/agent-board/internal/store"
 )
@@ -87,17 +88,41 @@ func runServe(args []string) error {
 	}
 }
 
+func runHook(args []string) int {
+	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	port := fs.Int("port", 4242, "Daemon loopback port")
+	// Extract harness positional arg whether before or after flags.
+	var harness string
+	var flagArgs []string
+	for _, a := range args {
+		if harness == "" && len(a) > 0 && a[0] != '-' {
+			harness = a
+			continue
+		}
+		flagArgs = append(flagArgs, a)
+	}
+	_ = fs.Parse(flagArgs)
+	return cli.RunHook(cli.HookOptions{
+		Harness: harness,
+		Port:    *port,
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+	})
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: agent-board <serve> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: agent-board <serve|hook> [flags]\n")
 		os.Exit(1)
 	}
 	var err error
 	switch os.Args[1] {
 	case "serve":
 		err = runServe(os.Args[2:])
+	case "hook":
+		os.Exit(runHook(os.Args[2:]))
 	default:
-		err = fmt.Errorf("unknown subcommand %q (expected serve)", os.Args[1])
+		err = fmt.Errorf("unknown subcommand %q (expected serve, hook)", os.Args[1])
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-board: %v\n", err)
