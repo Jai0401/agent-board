@@ -2,11 +2,8 @@ package messenger
 
 import (
 	"context"
-	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 
 	"github.com/jaimingodhani/agent-board/internal/board"
@@ -19,7 +16,7 @@ func New() board.SessionMessenger {
 	return OSMessenger{}
 }
 
-func (OSMessenger) Send(ctx context.Context, target board.MessageTarget, onDone func(err error)) board.MessageResult {
+func (OSMessenger) Send(_ context.Context, target board.MessageTarget, onDone func(err error)) board.MessageResult {
 	msg := strings.TrimSpace(target.Message)
 	if msg == "" {
 		return board.MessageResult{
@@ -56,23 +53,9 @@ func (OSMessenger) Send(ctx context.Context, target board.MessageTarget, onDone 
 		}
 
 	case board.HarnessAntigravity:
-		if runtime.GOOS != "darwin" {
-			return board.MessageResult{
-				Sent:           false,
-				FallbackReason: "Opening antigravity:// URIs is currently supported on macOS.",
-			}
-		}
-		uri := "antigravity://open?prompt=" + url.QueryEscape(msg)
-		if err := exec.CommandContext(ctx, "open", uri).Run(); err != nil {
-			return board.MessageResult{
-				Sent:           false,
-				FallbackReason: fmt.Sprintf("Could not open Antigravity URI: %v", err),
-			}
-		}
 		return board.MessageResult{
-			Sent: true,
-			Mode: "compose_uri",
-			Note: "Opened pre-filled prompt in Antigravity (Antigravity does not expose an external API to reply inside an existing chat).",
+			Sent:           false,
+			FallbackReason: "Antigravity does not expose an external API to reply inside an existing conversation — use Open in Harness to reply directly.",
 		}
 
 	default:

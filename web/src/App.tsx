@@ -675,53 +675,47 @@ export function App({ transport }: AppProps) {
 
               <div class="drawer-section">
                 <span class="drawer-label">
-                  {selectedSession.harness === 'claude'
-                    ? 'Reply to Claude Code Session'
-                    : selectedSession.harness === 'antigravity'
-                      ? 'Send Prompt to Antigravity'
-                      : 'Message Harness'}
+                  {selectedSession.harness === 'claude' ? 'Reply to Claude Code Session' : 'Direct Reply'}
                 </span>
-                <form class="reply-form" onSubmit={handleSendMessage}>
-                  <textarea
-                    class="reply-input"
-                    aria-label="Message text"
-                    placeholder={
-                      selectedSession.harness === 'claude'
-                        ? 'Send a follow-up prompt to this session...'
-                        : selectedSession.harness === 'antigravity'
-                          ? 'Opens a pre-filled prompt in Antigravity (new chat)...'
-                          : 'Direct messaging is unavailable for this Harness.'
-                    }
-                    value={replyText}
-                    disabled={replySending}
-                    onInput={(e) => setReplyText((e.target as HTMLTextAreaElement).value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSendMessage(e);
-                      }
-                    }}
-                  />
-                  <div class="reply-row">
-                    <span class="reply-hint">
-                      {selectedSession.harness === 'claude'
-                        ? 'Runs claude --resume <id> -p'
-                        : selectedSession.harness === 'antigravity'
-                          ? 'Opens antigravity://open?prompt= (no external reply API)'
-                          : 'Enter to send'}
-                    </span>
-                    <button
-                      type="submit"
-                      class="btn btn-primary"
-                      disabled={replySending || replyText.trim() === ''}
-                    >
-                      {replySending ? 'Sending…' : 'Send'}
-                    </button>
-                  </div>
-                </form>
-                {replyNote && (
-                  <div class={replyNote.isError ? 'drawer-notice' : 'drawer-info'} role="status">
-                    {replyNote.text}
+                {selectedSession.harness === 'claude' ? (
+                  <>
+                    <form class="reply-form" onSubmit={handleSendMessage}>
+                      <textarea
+                        class="reply-input"
+                        aria-label="Message text"
+                        placeholder="Send a follow-up prompt to this session..."
+                        value={replyText}
+                        disabled={replySending}
+                        onInput={(e) => setReplyText((e.target as HTMLTextAreaElement).value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSendMessage(e);
+                          }
+                        }}
+                      />
+                      <div class="reply-row">
+                        <span class="reply-hint">Runs claude --resume &lt;id&gt; -p</span>
+                        <button
+                          type="submit"
+                          class="btn btn-primary"
+                          disabled={replySending || replyText.trim() === ''}
+                        >
+                          {replySending ? 'Sending…' : 'Send'}
+                        </button>
+                      </div>
+                    </form>
+                    {replyNote && (
+                      <div class={replyNote.isError ? 'drawer-notice' : 'drawer-info'} role="status">
+                        {replyNote.text}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div class="drawer-text muted">
+                    {selectedSession.harness === 'antigravity'
+                      ? 'Antigravity has no external API to reply inside an existing conversation — use Open in Harness ↗ to reply directly.'
+                      : 'Direct messaging is unavailable for this Harness.'}
                   </div>
                 )}
               </div>

@@ -310,6 +310,8 @@ describe('Board UI — Ticket 01 & 02', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Session Peek' });
     expect(stub.peekSession).toHaveBeenCalledWith('antigravity:peek-1');
     expect(stub.ackSession).not.toHaveBeenCalled();
+    expect(within(dialog).queryByLabelText('Message text')).toBeNull();
+    expect(within(dialog).getByText(/no external API to reply inside an existing conversation/i)).toBeTruthy();
     expect(await within(dialog).findByText('Please add Redis caching')).toBeTruthy();
     expect(within(dialog).getByText('Implemented cache wrapper with tests.')).toBeTruthy();
     expect(within(dialog).getByText('research')).toBeTruthy();

@@ -791,7 +791,7 @@ func TestTicket10_SendMessageAndSessionFocusMetadata(t *testing.T) {
 		t.Fatalf("expected needs_review after callback, got %+v", got[0])
 	}
 
-	// Antigravity compose_uri does not mutate session state
+	// Antigravity returns unsupported fallback with no state mutation (never opens a new chat)
 	postSignal(t, ts.URL, board.Signal{
 		Type:              board.SignalSessionStarted,
 		Harness:           board.HarnessAntigravity,
@@ -804,7 +804,10 @@ func TestTicket10_SendMessageAndSessionFocusMetadata(t *testing.T) {
 		ExternalSessionID: "m-ag-1",
 		StopReason:        "NO_TOOL_CALL",
 	})
-	msg.result = board.MessageResult{Sent: true, Mode: "compose_uri", Note: "Opened pre-filled prompt in Antigravity"}
+	msg.result = board.MessageResult{
+		Sent:           false,
+		FallbackReason: "Antigravity does not expose an external API to reply inside an existing conversation.",
+	}
 	agResp, err := http.Post(ts.URL+"/api/sessions/antigravity:m-ag-1/message", "application/json", strings.NewReader(`{"message":"hi"}`))
 	if err != nil {
 		t.Fatalf("POST ag message: %v", err)
@@ -812,8 +815,8 @@ func TestTicket10_SendMessageAndSessionFocusMetadata(t *testing.T) {
 	var agRes board.MessageResult
 	_ = json.NewDecoder(agResp.Body).Decode(&agRes)
 	agResp.Body.Close()
-	if !agRes.Sent || agRes.Mode != "compose_uri" || agRes.Session != nil {
-		t.Fatalf("expected compose_uri with no state mutation, got %+v", agRes)
+	if agRes.Sent || agRes.Session != nil || !strings.Contains(agRes.FallbackReason, "Antigravity") {
+		t.Fatalf("expected unsupported fallback with no state mutation, got %+v", agRes)
 	}
 }
 
