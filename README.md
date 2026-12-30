@@ -7,6 +7,8 @@ A minimal, single-screen Kanban Board that gives you a bird's-eye view of AI cod
 
 Shipped as a single ~15 MB Go binary with an embedded Preact UI (`~40 kB` JS). Zero runtime Node.js or Electron overhead.
 
+![Agent Board — live Kanban triage, Peek Drawer overview, and full chat history trail](docs/assets/demo.gif)
+
 ---
 
 ## Why Agent Board?
@@ -19,6 +21,18 @@ Agent Board replaces tab-hunting with four live hairline columns on a pitch-blac
 - **Working** (blue) — actively running model or tool steps with a live tool timer
 - **Needs Review** (teal) — turn completed and waiting for your eyes
 - **Done** (gray) — acknowledged (`✓`), stale after 30m silence, or aged out after 24h
+
+---
+
+## Screenshots
+
+| Live Kanban Board |
+| :---: |
+| ![Agent Board 4-column Kanban overview](docs/assets/board.png) |
+
+| Peek Drawer — Overview | Peek Drawer — History Trail |
+| :---: | :---: |
+| ![Agent Board Peek Drawer Overview tab](docs/assets/peek-drawer.png) | ![Agent Board Peek Drawer History tab](docs/assets/peek-history.png) |
 
 ---
 
